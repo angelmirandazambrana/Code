@@ -30,7 +30,7 @@ EDITORIALES = {
     "Avalanche Press", "Avalon Hill", "Clash of Arms", "Days of Wonder", "Decision Games",
     "Dream Pod 9", "GDW", "GMT", "Games Workshop", "Mantic Games", "Metagaming", "Milton Bradley",
     "MMP", "One Page Rules", "Osprey Gaming", "SPI", "Task Force Games", "The Gamers",
-    "Too Fat Lardies", "Two Hour Wargame", "Victory Games", "WRG",
+    "Too Fat Lardies", "Two Hour Wargame", "Two Hour Wargames", "Victory Games", "WRG",
 }
 
 # Carpetas que agrupan por editorial, pero no son un sistema: la carpeta siguiente es la editorial.
