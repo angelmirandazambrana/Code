@@ -147,6 +147,9 @@ def decidir(con, cfg, aj: Ajustes, a: Adjunto) -> tuple[str, int | None, str]:
     if es_mapa(a.nombre, a.texto, a.canal):
         return "ignorado", None, "mapa (solo se bajan los Flip-Mats de Paizo)"
 
+    # Lo que eliminaste desde la Entrada no se vuelve a bajar.
+    if a.tg_doc_id and con.execute("SELECT 1 FROM eliminados WHERE tg_doc_id=?", (a.tg_doc_id,)).fetchone():
+        return "ignorado", None, "lo eliminaste"
     if a.tg_doc_id:
         f = con.execute(f"SELECT canal, msg_id FROM telegram_msgs WHERE tg_doc_id=? AND estado IN "
                         f"({','.join('?' * len(ESTADOS_TENIDOS))}) LIMIT 1",
@@ -159,6 +162,10 @@ def decidir(con, cfg, aj: Ajustes, a: Adjunto) -> tuple[str, int | None, str]:
 
     def mismo(nombre: str) -> bool:
         return fiable or normalizar(os.path.splitext(nombre)[0]) == nombre_n
+
+    for e in con.execute("SELECT nombre FROM eliminados WHERE tamano=?", (a.tamano,)):
+        if mismo(e["nombre"]):
+            return "ignorado", None, "lo eliminaste"
 
     for d in con.execute("SELECT id, nombre FROM docs WHERE tamano=?", (a.tamano,)):
         if mismo(d["nombre"]):

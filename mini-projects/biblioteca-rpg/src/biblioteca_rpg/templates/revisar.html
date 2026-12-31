@@ -1,10 +1,12 @@
 {% extends "base.html" %}
 {% from "_datos.html" import resumen_libro %}
 {% from "_geek.html" import candidatos %}
+{% from "_pendientes.html" import pestanas %}
 {% block titulo %}Revisar · Biblioteca{% endblock %}
 {% block contenido %}
 <section class="revisar">
-  <h1>Revisar emparejados con RPGGeek / BGG</h1>
+  <h1>Por decidir</h1>
+  {{ pestanas('fichas') }}
   <p class="tenue">
     {% if total %}{{ total }} documentos con un candidato dudoso. Confirma el correcto o descártalos:
     lo confirmado aparece en la ficha y en los filtros.{% else %}No hay nada pendiente de revisar.{% endif %}

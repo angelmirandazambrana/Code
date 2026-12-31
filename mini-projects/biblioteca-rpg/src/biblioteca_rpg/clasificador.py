@@ -251,7 +251,15 @@ SERIE_CUOTA = 0.9
 def series(nombre: str) -> set[str]:
     """Códigos de serie del nombre: "DDAL09-06 - Infernal Insurgency.pdf" -> {"ddal09"}."""
     base = re.sub(r"\.[a-z0-9]{2,4}$", "", (nombre or "").lower())
-    return {f"{a}{b}" for a, b in RE_SERIE.findall(base) if a not in NO_SERIE}
+    res = {f"{a}{b}" for a, b in RE_SERIE.findall(base) if a not in NO_SERIE}
+    # Revistas y colecciones numeradas: "Wargames_Illustrated_457" es de la serie de
+    # "Wargames Illustrated #236" (mismo nombre salvo el número).
+    numeros = re.findall(r"\d+", base)
+    if len(numeros) == 1:
+        resto = [w for w in re.split(r"[^a-z]+", normalizar(base)) if w and w not in NO_SERIE]
+        if len(resto) >= 2 and len("".join(resto)) >= 8:
+            res.add("n:" + " ".join(resto))
+    return res
 
 
 def por_serie(bayes: "Bayes | None", nombre: str) -> dict | None:

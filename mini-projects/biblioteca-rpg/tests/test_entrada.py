@@ -489,3 +489,29 @@ def test_repaso_de_pendientes_cuando_cambia_la_biblioteca(entorno, monkeypatch):
     assert e["estado"] == "movido" and e["auto"] == 1 and (raiz / sr / "Cosa nueva.pdf").is_file()
     # Sin cambios en la biblioteca no se repite el repaso.
     assert entrada.repasar_pendientes(con, cfg) == 0
+
+
+def test_revista_numerada_va_con_sus_numeros():
+    from biblioteca_rpg.clasificador import Bayes, por_serie, series
+    assert series("Wargames_Illustrated_457.pdf") == {"n:wargames illustrated"}
+    assert series("Wargames Illustrated #236.pdf") == {"n:wargames illustrated"}
+    assert not any(s.startswith("n:") for s in series("Map 01.pdf"))  # demasiado genérico
+    wi = "Magazines/Wargames illustrated"
+    filas = [(f"Wargames Illustrated {n}.pdf", wi, None, None) for n in (236, 304, 421, 423, 433, 454, 455, 456, 300)]
+    filas.append(("Wargames Illustrated 100.pdf", "Magazines/Otra", None, None))  # una despistada no lo impide
+    filas += [(f"Miniature Wargames {n}.pdf", "Magazines/Miniature wargames", None, None) for n in range(1, 9)]
+    p = por_serie(Bayes(filas), "Wargames_Illustrated_457.pdf")
+    assert p["propuesta"] == wi and p["apoyos"] == 9
+
+
+def test_dg_es_decision_games(tmp_path):
+    from biblioteca_rpg.entrada import destino_editorial
+    assert destino_editorial("DG - Aachen first to fall 2010.pdf") == "Wargames/Decision Games/Aachen First to Fall/Rules"
+    assert destino_editorial("DG_The_Siege_of_Constantinople_1453") == \
+        "Wargames/Decision Games/The Siege of Constantinople 1453/Rules"
+    assert destino_editorial("DGO-U03 Expanded Bananas.pdf") is None
+    assert destino_editorial("Dungeon 12.pdf") is None
+    # Si ya tenemos el juego, a su carpeta aunque el nombre sea más largo.
+    (tmp_path / "Wargames/Decision Games/Battles for the Ardennes").mkdir(parents=True)
+    assert destino_editorial("DG - Battles for the Ardennes deluxe edition 2025", tmp_path) == \
+        "Wargames/Decision Games/Battles for the Ardennes/Rules"

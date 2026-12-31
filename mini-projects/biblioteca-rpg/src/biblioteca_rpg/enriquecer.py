@@ -23,6 +23,7 @@ from . import config as config_mod
 from . import geek as geek_mod
 from . import manual as manual_mod
 from . import texto_pdf
+from . import textos as textos_mod
 from .db import conectar
 from .indexador import en_paralelo
 
@@ -326,7 +327,9 @@ def _efectivos(extras: dict, nombre: str = "", ruta: str = "", titulo: str = "",
     el título del fichero y el idioma, para el título del libro)."""
     pdf = extras.get("pdf") or {}
     g = (extras.get("geek") or {}).get("elegido") or {}
-    ref = extras.get("ref") or {}  # listas de wikis (referencias.py)
+    ref = extras.get("ref") or {}  # listas de productos (referencias.py)
+    texto = extras.get("texto") or {}  # el copyright del propio libro (textos.del_copyright)
+    de_ref = "wayne" if ref.get("fuente") == "wayne" else "ref"
     v: dict = {"publicado": None, "publicado_mes": None, "ext_editorial": None, "autores": None, "isbn": None,
                "geek_id": None, "geek_tipo": None, "ext_codigo": None, "ext_codigo_orden": None, "ext_titulo": None,
                "serie": None}
@@ -338,7 +341,7 @@ def _efectivos(extras: dict, nombre: str = "", ruta: str = "", titulo: str = "",
         if t:
             v["ext_titulo"], origen["titulo"] = t, "geek"
         elif ref.get("titulo"):
-            v["ext_titulo"], origen["titulo"] = ref["titulo"], "ref"
+            v["ext_titulo"], origen["titulo"] = ref["titulo"], de_ref
     serie = geek_mod.serie_de_ficha(g, titulo or nombre) if g else None
     if serie:
         v["serie"], origen["serie"] = serie, "geek"
@@ -347,21 +350,27 @@ def _efectivos(extras: dict, nombre: str = "", ruta: str = "", titulo: str = "",
         if ref.get("publicado") == g["anio"]:
             v["publicado_mes"] = ref.get("mes")
     elif ref.get("publicado"):
-        v["publicado"], v["publicado_mes"], origen["publicado"] = ref["publicado"], ref.get("mes"), "ref"
+        v["publicado"], v["publicado_mes"], origen["publicado"] = ref["publicado"], ref.get("mes"), de_ref
     elif pdf.get("publicado"):
         v["publicado"], origen["publicado"] = pdf["publicado"], "pdf"
+    elif texto.get("anio"):
+        v["publicado"], origen["publicado"] = texto["anio"], "texto"
     elif anio_del_nombre(nombre, ruta):
         v["publicado"], origen["publicado"] = anio_del_nombre(nombre, ruta), "nombre"
     if g.get("editoriales"):
         v["ext_editorial"], origen["editorial"] = g["editoriales"][0], "geek"
     elif ref.get("editorial"):
-        v["ext_editorial"], origen["editorial"] = ref["editorial"], "ref"
+        v["ext_editorial"], origen["editorial"] = ref["editorial"], de_ref
     elif pdf.get("editorial") and (pdf["editorial"] != "Wizards of the Coast" or texto_pdf.es_de_wotc(ruta)):
         v["ext_editorial"], origen["editorial"] = pdf["editorial"], "pdf"
+    elif texto.get("editorial"):
+        v["ext_editorial"], origen["editorial"] = texto["editorial"], "texto"
     if g.get("autores"):
         v["autores"], origen["autores"] = ", ".join(g["autores"][:6]), "geek"
     if pdf.get("isbn"):
         v["isbn"] = pdf["isbn"][0]
+    elif ref.get("isbn"):
+        v["isbn"], origen["isbn"] = ref["isbn"], de_ref
     if g.get("id"):
         v["geek_id"], v["geek_tipo"] = g["id"], g.get("tipo")
     codigo = (extras.get("codigo") or {}).get("codigo")
@@ -389,6 +398,16 @@ COLS = ["publicado", "publicado_mes", "ext_editorial", "autores", "isbn", "geek_
         "ext_titulo", "serie", "origen"]
 
 
+def editoriales_conocidas(con) -> dict[str, str]:
+    """clave -> nombre unificado de las editoriales que dan nombre a alguna carpeta (y las de los alias)."""
+    from .editoriales import _canonicos, clave
+    res = dict(_canonicos())
+    for forma, unif in con.execute("SELECT editorial, MAX(editorial_unif) FROM docs WHERE editorial IS NOT NULL "
+                                   "GROUP BY editorial HAVING COUNT(*) >= 2"):
+        res.setdefault(clave(forma), unif or forma)
+    return res
+
+
 def aplicar(con, ids: list[int] | None = None) -> int:
     """Escribe en docs los valores que salen de los extras aceptados. Devuelve cuántos cambiaron."""
     filtro, params = "", []
@@ -401,6 +420,12 @@ def aplicar(con, ids: list[int] | None = None) -> int:
     for f in con.execute(f"SELECT doc_id, fuente, datos FROM extra WHERE estado IN ('auto', 'aceptado'){filtro}",
                          params):
         por_doc.setdefault(f[0], {})[f[1]] = json.loads(f[2])
+    conocidas = editoriales_conocidas(con)
+    for f in con.execute(f"SELECT t.doc_id, t.firma, d.ruta FROM textos t JOIN docs d ON d.id = t.doc_id "
+                         f"WHERE t.firma LIKE '%\"anio\"%'{filtro.replace('doc_id', 't.doc_id')}", params):
+        dato = textos_mod.del_copyright(json.loads(f[1]), f[2], conocidas)
+        if dato:
+            por_doc.setdefault(f[0], {})["texto"] = dato
     a_mano = manual_mod.valores(con, ids)
     if ids is None:
         actuales_sql = "SELECT id, " + ", ".join(COLS) + " FROM docs WHERE origen IS NOT NULL OR isbn IS NOT NULL"

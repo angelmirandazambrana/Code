@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "_pendientes.html" import pestanas %}
+{% block titulo %}¿Bien colocado? · Biblioteca{% endblock %}
+{% block contenido %}
+<section class="colocacion">
+  <h1>Por decidir</h1>
+  {{ pestanas('colocacion') }}
+  <p class="tenue">Libros cuyo propio texto no cuadra con la carpeta donde están: se parece a los de otro juego,
+    dice que es para otra edición o lleva una licencia de terceros estando en la carpeta oficial. No se mueve nada
+    solo: «Mover» lo pasa a la carpeta del recuadro (puedes cambiarla) en el próximo minuto, conservando su ficha;
+    «Está bien» hace que no se vuelva a avisar de ese libro por ese motivo.</p>
+  {% if pedido %}<p class="aviso">Se moverá en el próximo minuto.</p>{% endif %}
+  <nav class="filtros-avisos">
+    <a href="/colocacion"{% if not motivo %} class="activo"{% endif %}>Todos <span class="n">{{ total }}</span></a>
+    {% for m, nombre in motivos.items() %}
+      <a href="/colocacion?motivo={{ m }}"{% if motivo == m %} class="activo"{% endif %}>{{ nombre }} <span class="n">{{ cuenta[m] }}</span></a>
+    {% endfor %}
+  </nav>
+  {% if avisos %}
+    <ul class="lista-avisos">
+      {% for a in avisos %}
+        <li>
+          <div class="aviso-libro">
+            <a href="/libro/{{ a.doc_id }}"><strong>{{ a.titulo }}</strong></a>
+            <span class="etiqueta">{{ motivos[a.motivo] }}</span>
+            <div class="tenue ruta">{{ a.carpeta }}</div>
+            <div>{{ a.detalle }}</div>
+          </div>
+          <form method="post" action="/colocacion/{{ a.doc_id }}" class="aviso-acciones">
+            <input type="hidden" name="motivo" value="{{ a.motivo }}">
+            <input type="hidden" name="volver" value="/colocacion?{% if motivo %}motivo={{ motivo }}&amp;{% endif %}pedido=1">
+            <input type="text" name="destino" value="{{ a.propuesta }}" aria-label="Carpeta de destino" class="destino">
+            <button class="boton principal mini" type="submit" name="accion" value="mover">Mover</button>
+            <button class="boton mini" type="submit" name="accion" value="bien">Está bien</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+    {% if avisos|length >= 300 %}<p class="tenue">Se muestran los 300 primeros.</p>{% endif %}
+  {% else %}
+    <p class="vacio">No hay avisos{% if motivo %} de este tipo{% endif %}.</p>
+  {% endif %}
+</section>
+{% endblock %}

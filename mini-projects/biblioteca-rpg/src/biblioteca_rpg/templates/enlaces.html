@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block titulo %}Enlaces · Biblioteca{% endblock %}
+{% block contenido %}
+<section class="enlaces">
+  <h1>Enlaces</h1>
+  <p class="tenue">Webs de rol y wargames para tenerlo todo a mano: de dónde sacar datos, dónde leer novedades,
+    herramientas, comunidades, tiendas y archivos. La lista es solo tuya: vive en la base de datos de la biblioteca.</p>
+
+  <nav class="filtros-estado" aria-label="Secciones">
+    {% for s in secciones if s.n %}<a class="chip" href="#{{ s.clave }}">{{ s.titulo }} <span class="n">{{ s.n }}</span></a>{% endfor %}
+    {% if canales %}<a class="chip" href="#telegram">Telegram <span class="n">{{ canales|length }}</span></a>{% endif %}
+  </nav>
+  {% if guardado %}<p class="hecho">Guardado «{{ guardado }}».</p>{% endif %}
+  {% if error %}<p class="aviso">{{ error }}</p>{% endif %}
+
+  {% for s in secciones if s.n %}
+    <section class="enlaces-seccion" id="{{ s.clave }}">
+      <h2>{{ s.titulo }}</h2>
+      <p class="tenue">{{ s.ayuda }}</p>
+      {% for grupo, lista in s.grupos %}
+        {% if grupo %}<h3>{{ grupo }}</h3>{% endif %}
+        <ul class="lista-enlaces">
+          {% for e in lista %}
+            <li>
+              <a href="{{ e.url }}" target="_blank" rel="noopener noreferrer">{{ e.nombre }}</a>
+              <span class="dominio">{{ e.url.split('/')[2] }}</span>
+              {% if e.nota %}<span class="nota">{{ e.nota }}</span>{% endif %}
+              <form method="post" action="/enlaces/{{ e.id }}/quitar" class="quitar"
+                    onsubmit="return confirm('¿Quitar «{{ e.nombre|e }}» de la lista?')">
+                <button class="boton mini" type="submit" title="Quitar de la lista">✕</button>
+              </form>
+            </li>
+          {% endfor %}
+        </ul>
+      {% endfor %}
+    </section>
+  {% endfor %}
+
+  {% if canales %}
+    <section class="enlaces-seccion" id="telegram">
+      <h2>Canales de Telegram</h2>
+      <p class="tenue">Los que revisa la biblioteca para descargar lo nuevo (los da de alta el descargador; ver
+        <a href="/telegram">Telegram</a>). El enlace abre el canal en Telegram si ya estás en él.</p>
+      <ul class="lista-enlaces">
+        {% for c in canales %}
+          <li>{% if c.enlace %}<a href="{{ c.enlace }}" target="_blank" rel="noopener noreferrer">{{ c.titulo or c.canal }}</a>
+              {% else %}{{ c.titulo or c.canal }}{% endif %} <span class="dominio">{{ c.canal }}</span></li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  <section class="enlaces-seccion" id="nuevo">
+    <h2>Añadir un enlace</h2>
+    <form method="post" action="/enlaces" class="campos-editar form-enlace">
+      <label>Nombre <input type="text" name="nombre" required autocomplete="off"></label>
+      <label class="ancho">Dirección <input type="url" name="url" required placeholder="https://…" autocomplete="off"></label>
+      <label>Sección
+        <select name="seccion">{% for clave, (titulo, _) in nombres.items() %}<option value="{{ clave }}">{{ titulo }}</option>{% endfor %}</select>
+      </label>
+      <label>Grupo <input type="text" name="grupo" list="lista-grupos" autocomplete="off"></label>
+      <datalist id="lista-grupos">{% for g in grupos %}<option value="{{ g }}">{% endfor %}</datalist>
+      <label class="ancho">Nota <input type="text" name="nota" autocomplete="off"></label>
+      <p><button class="boton principal" type="submit">Añadir</button>
+        <span class="tenue">Si la dirección ya está, se cambian sus datos.</span></p>
+    </form>
+  </section>
+</section>
+{% endblock %}

@@ -80,7 +80,7 @@
 
     {% if d.pdf_titulo and d.pdf_titulo|lower not in (d.titulo|lower, (d.ext_titulo or '')|lower) %}<dt>Título interno del PDF</dt><dd>{{ d.pdf_titulo }}</dd>{% endif %}
     {% if d.pdf_autor %}<dt>Autor (PDF)</dt><dd>{{ d.pdf_autor }}</dd>{% endif %}
-    {% if d.isbn %}<dt>ISBN</dt><dd>{{ d.isbn }}<span class="segun">según el PDF</span></dd>{% endif %}
+    {% if d.isbn %}<dt>ISBN</dt><dd>{{ d.isbn }}<span class="segun">según {{ origen.isbn or 'el PDF' }}</span></dd>{% endif %}
     {% if d.paginas %}<dt>Páginas</dt><dd>{{ d.paginas }}</dd>{% endif %}
     <dt>Tamaño</dt><dd>{{ d.tamano|tamano }}</dd>
     <dt>En la biblioteca desde</dt><dd>{{ d.llegado_en|fecha }}</dd>

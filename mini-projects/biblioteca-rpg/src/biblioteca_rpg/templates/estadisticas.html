@@ -25,9 +25,9 @@
   {% set t = datos.totales %}
   <div class="cifras">
     <div class="cifra"><span class="valor">{{ "{:,}".format(foto.docs).replace(",", ".") }}</span><span class="nombre">documentos en la biblioteca</span></div>
-    <div class="cifra"><span class="valor">{{ "{:,}".format(foto.por_clasificar).replace(",", ".") }}</span><span class="nombre">en carpetas «_Por clasificar»</span></div>
-    <div class="cifra"><span class="valor">{{ "{:,}".format(foto.entrada).replace(",", ".") }}</span><span class="nombre"><a href="/entrada">en la Entrada sin decidir</a></span></div>
-    <div class="cifra"><span class="valor">{{ "{:,}".format(foto.revisar).replace(",", ".") }}</span><span class="nombre"><a href="/revisar">enlaces con BGG por revisar</a></span></div>
+    <div class="cifra"><span class="valor">{{ "{:,}".format(foto.por_clasificar).replace(",", ".") }}</span><span class="nombre"><a href="/sin-carpeta">sin carpeta exacta</a> <span class="tenue">(ya en la biblioteca)</span></span></div>
+    <div class="cifra"><span class="valor">{{ "{:,}".format(foto.entrada).replace(",", ".") }}</span><span class="nombre"><a href="/entrada">ficheros nuevos por decidir</a></span></div>
+    <div class="cifra"><span class="valor">{{ "{:,}".format(foto.revisar).replace(",", ".") }}</span><span class="nombre"><a href="/revisar">fichas de RPGGeek por confirmar</a></span></div>
     <div class="cifra"><span class="valor">{{ "{:,}".format((t.solos or 0) + (t.a_mano or 0)).replace(",", ".") }}</span><span class="nombre">clasificados en estas fechas</span></div>
   </div>
 
@@ -49,7 +49,7 @@
       <div class="lienzo" data-grafico="linea" data-series="en_entrada" data-nombres="Sin decidir"></div>
     </figure>
     <figure class="grafico">
-      <figcaption><h2>Por clasificar en la biblioteca</h2><p class="tenue">Documentos en carpetas «_Por clasificar».
+      <figcaption><h2>Sin carpeta exacta</h2><p class="tenue">Libros en carpetas «_Por clasificar»: ya están en la biblioteca, sin la carpeta de su edición.
         {% if primera_foto %}Se apunta una vez al día desde el {{ primera_foto.split("-")|reverse|join("/") }}; antes no hay datos.{% endif %}</p></figcaption>
       <div class="lienzo" data-grafico="linea" data-series="por_clasificar" data-nombres="Por clasificar"></div>
     </figure>
@@ -60,7 +60,7 @@
            data-nombres="Enlazados solos|Aceptados por ti|Rechazados por ti"></div>
     </figure>
     <figure class="grafico">
-      <figcaption><h2>Enlaces con BGG por revisar</h2><p class="tenue">Al final de cada periodo. <a href="/revisar">Revisarlos →</a></p></figcaption>
+      <figcaption><h2>Fichas de RPGGeek por confirmar</h2><p class="tenue">Al final de cada periodo. <a href="/revisar">Revisarlos →</a></p></figcaption>
       <div class="lienzo" data-grafico="linea" data-series="por_revisar" data-nombres="Por revisar"></div>
     </figure>
   </div>

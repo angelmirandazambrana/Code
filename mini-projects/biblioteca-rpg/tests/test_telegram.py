@@ -219,3 +219,32 @@ def test_mapas_fuera_salvo_paizo_papercraft_y_foundry():
     assert not es_mapa("l'avventura di olidrammara no map.pdf")
     assert not es_mapa("Necromunda - Tokens -25-01-2019.pdf")
     assert not es_mapa("PF2_The_Resurrection_Flood_Interactive_Maps_Triumph_of_The_Tust.pdf")
+
+
+def test_eliminar_desde_la_entrada_no_se_vuelve_a_bajar(entorno):
+    cfg, con, aj, raiz, _ = entorno
+    from biblioteca_rpg import entrada
+    # Un zip de STL que llegó por Telegram: se descomprimió y su original quedó guardado.
+    guardado = raiz / "_Duplicados/_Inbox comprimidos/Minis STL.zip"
+    guardado.parent.mkdir(parents=True)
+    guardado.write_bytes(b"z" * 300_000)
+    carpeta = raiz / "_Inbox/Minis STL"
+    carpeta.mkdir()
+    (carpeta / "orco.stl").write_bytes(b"solid")
+    with con:
+        con.execute("INSERT INTO telegram_msgs (canal, msg_id, tg_doc_id, nombre, tamano, estado, archivo) "
+                    "VALUES ('c', 7, 555, 'Minis STL.zip', 300000, 'descargado', 'Minis STL.zip')")
+        con.execute("INSERT INTO entrada (id, nombre, ruta_actual, es_carpeta, estado, tamano) "
+                    "VALUES (1, 'Minis STL', '_Inbox/Minis STL', 1, 'eliminar', 5)")
+        # Fuera de la Entrada no se borra nada.
+        con.execute("INSERT INTO entrada (id, nombre, ruta_actual, es_carpeta, estado, tamano) VALUES "
+                    "(2, 'x.pdf', 'RPG/Shadowrun/5e (Catalyst, 2013)/Shadowrun Run Faster.pdf', 0, 'eliminar', 5)")
+    entrada.ejecutar_eliminados(con, cfg, entrada.Registro(cfg))
+    assert not carpeta.exists() and not guardado.exists()
+    assert (raiz / "RPG/Shadowrun/5e (Catalyst, 2013)/Shadowrun Run Faster.pdf").exists()
+    estados = dict(con.execute("SELECT id, estado FROM entrada").fetchall())
+    assert estados == {1: "eliminado", 2: "error"}
+    # Ni reenviado (mismo documento de Telegram) ni subido otra vez (mismo tamaño).
+    assert tg.decidir(con, cfg, aj, tg.Adjunto("otro", 9, 555, "Minis STL.zip", 300_000))[:3:2] == \
+        ("ignorado", "lo eliminaste")
+    assert tg.decidir(con, cfg, aj, tg.Adjunto("otro", 10, None, "STL pack.zip", 300_000))[0] == "ignorado"

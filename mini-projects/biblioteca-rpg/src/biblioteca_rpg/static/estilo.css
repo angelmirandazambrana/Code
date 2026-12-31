@@ -474,3 +474,58 @@ kbd {
   background: var(--superficie); border: 1px solid var(--borde); border-radius: 6px; }
 .campos-libro .propuestas { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .25rem; }
 .campos-libro .casilla { flex-direction: row; align-items: center; gap: .4rem; }
+
+/* Enlaces */
+.enlaces-seccion { margin-top: 28px; }
+.enlaces-seccion h3 { margin: 18px 0 6px; font-size: 15px; color: var(--tenue); text-transform: uppercase; letter-spacing: .04em; }
+.lista-enlaces { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 2px 24px; }
+.lista-enlaces li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--borde); min-width: 0; }
+.lista-enlaces a { font-weight: 600; overflow-wrap: anywhere; }
+.lista-enlaces .dominio { font-size: 12px; color: var(--tenue); overflow-wrap: anywhere; }
+.lista-enlaces .nota { flex-basis: 100%; font-size: 13px; color: var(--tenue); }
+.lista-enlaces .quitar { margin-left: auto; }
+.lista-enlaces .quitar .boton { padding: 0 6px; opacity: .45; }
+.lista-enlaces li:hover .quitar .boton, .lista-enlaces .quitar .boton:focus { opacity: 1; }
+
+/* Por decidir: pestañas */
+.pestanas { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 8px; margin: 8px 0 18px; }
+.pestana { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 10px 14px; border: 1px solid var(--borde);
+  border-radius: 10px; color: inherit; text-decoration: none; background: var(--fondo-tarjeta, transparent); font-weight: 600; }
+.pestana .n { font-variant-numeric: tabular-nums; color: var(--tenue); font-weight: 600; }
+.pestana .ayuda { flex-basis: 100%; font-size: 13px; font-weight: 400; color: var(--tenue); }
+.pestana:hover { border-color: var(--acento); }
+.pestana.activa { border-color: var(--acento); box-shadow: inset 0 0 0 1px var(--acento); }
+.pestana.activa .n { color: var(--acento); }
+.boton.peligro { color: var(--peligro); border-color: color-mix(in srgb, var(--peligro) 45%, transparent); }
+.boton.peligro:hover { color: #fff; background: var(--peligro); border-color: var(--peligro); }
+
+/* Texto de los libros */
+.por-dentro { margin-top: 28px; }
+.por-dentro .trozo { display: block; font-size: 13px; color: var(--tenue); overflow-wrap: anywhere; }
+.por-dentro mark, .trozo mark { background: var(--acento-suave); color: inherit; padding: 0 2px; border-radius: 3px; }
+.del-texto, .mismo-texto { margin-top: 24px; }
+.mismo-texto ul { padding-left: 1.2em; }
+
+/* ¿Bien colocado? */
+.filtros-avisos { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 10px 0 14px; }
+.filtros-avisos a.activo { font-weight: 700; text-decoration: underline; }
+.filtros-avisos .n { color: var(--tenue); font-size: 13px; }
+.lista-avisos { list-style: none; padding: 0; margin: 0; }
+.lista-avisos li { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--borde); }
+.aviso-libro { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.aviso-libro .etiqueta { font-size: 12px; padding: 0 6px; border: 1px solid var(--borde); border-radius: 8px; margin-left: 6px; color: var(--tenue); }
+.aviso-acciones { flex: 1 1 360px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.aviso-acciones .destino { flex: 1 1 220px; min-width: 0; font-size: 13px; }
+
+/* Móvil: que nada se salga de la pantalla (menú, vistas, «Corregir», renombrar) */
+@media (max-width: 800px) {
+  .menu { overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+  .menu::-webkit-scrollbar { display: none; }
+  .vistas { flex-wrap: wrap; }
+  .vistas a { white-space: nowrap; padding: 6px 12px; }
+  .corregir { display: block; margin-left: 0; }
+  .corregir form { min-width: 0; flex-wrap: wrap; }
+  .corregir form .buscador-carpeta { flex-basis: 100%; }
+  .renombrar { flex-wrap: wrap; }
+  .renombrar input { min-width: 0; flex-basis: 100%; }
+}

@@ -25,6 +25,7 @@ from pathlib import Path
 from . import config as config_mod
 from . import entrada_lotes, estadisticas, llm, packs, texto_pdf
 from .clasificador import (
+    POR_CLASIFICAR,
     VECINOS,
     Bayes,
     con_segunda_opinion,
@@ -136,6 +137,45 @@ def destino_mapa(nombre: str, canal: str = "") -> str | None:
             if carpeta == FLIP_PF + "/Flip-Mats" and re.search(r"starfinder", canal, re.I):
                 return FLIP_SF
             return carpeta
+    return None
+
+
+# Ficheros cuyo nombre dice la editorial: «DG - Aachen first to fall 2010.pdf» es de Decision Games.
+# Cada juego va a <editorial>/<juego>/Rules (o a la carpeta de ese juego si ya la tenemos).
+REGLAS_EDITORIAL = [
+    (re.compile(r"^DG(?:\s*-\s+|_(?=[A-Z]))"), "Wargames/Decision Games"),
+]
+MINUSCULAS = {"a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to", "vs"}
+
+
+def titulo_juego(nombre: str, patron) -> str:
+    """'DG - Cobra the Normandy Campaign 2008' -> 'Cobra the Normandy Campaign' -> 'Cobra The Normandy Campaign'."""
+    t = patron.sub("", nombre)
+    t = re.sub(r"\.(pdf|rar|zip|7z|vmod)$", "", t, flags=re.I).replace("_", " ")
+    t = re.sub(r"\s*\(?\b(19|20)\d\d\)?\s*$", "", t)                       # año del final
+    t = re.sub(r"\s*\b(deluxe edition|v\d+(\.\d+)*)\s*$", "", t, flags=re.I)
+    palabras = t.split()
+    return " ".join(p if p.isupper() or any(c.isdigit() for c in p) or (i and p.lower() in MINUSCULAS)
+                    else p[:1].upper() + p[1:] for i, p in enumerate(palabras)).strip(" -")
+
+
+def destino_editorial(nombre: str, raiz: Path | None = None) -> str | None:
+    """Carpeta de un juego cuya editorial dice el nombre del fichero; None si no lleva marca de editorial."""
+    for patron, base in REGLAS_EDITORIAL:
+        if not patron.search(nombre):
+            continue
+        titulo = titulo_juego(nombre, patron)
+        if not titulo:
+            return None
+        clave = re.sub(r"[^a-z0-9]+", " ", titulo.lower()).strip()
+        if raiz is not None and (raiz / base).is_dir():
+            # Ya tenemos ese juego (quizá con un nombre más corto o más largo): a su carpeta.
+            for d in sorted((raiz / base).iterdir()):
+                k = re.sub(r"[^a-z0-9]+", " ", d.name.lower()).strip()
+                if d.is_dir() and not d.name.startswith("_") and d.name != "Rules" and len(k) >= 6 and (
+                        clave == k or clave.startswith(k + " ") or k.startswith(clave + " ")):
+                    return f"{base}/{d.name}/Rules"
+        return f"{base}/{titulo}/Rules"
     return None
 
 
@@ -366,6 +406,7 @@ def _analizar_pdf(ruta_pdf: str, ruta_jpg: str) -> dict:
     res = _procesar_pdf(ruta_pdf, ruta_jpg)
     with pymupdf.open(ruta_pdf) as doc:
         texto = texto_pdf.leer_texto(doc)
+    res["texto"] = " ".join(texto.split())[:14000]  # para votar por el contenido
     res["lineas"] = "\n".join(ln for ln in texto.splitlines() if "©" in ln or "opyright" in ln or "ISBN" in ln)
     return res
 
@@ -411,13 +452,32 @@ def modelo_bayes(con) -> Bayes:
     return _BAYES["modelo"]
 
 
-def proponer_entrada(con, cfg, bayes, f, pdfs: list, editorial, pdf_titulo, origen_texto: str, canal: str) -> dict:
+def con_contenido(p: dict, pt: dict) -> dict:
+    """Junta la propuesta por el nombre con la del contenido (los libros de texto más parecido).
+
+    Si coinciden, sube la confianza; si no, la del contenido entra entre las alternativas. Sola (sin nada
+    por el nombre) nunca pasa del 55 %: con eso no se mueve nada sin que lo mires."""
+    if not pt.get("propuesta"):
+        return p
+    if not p.get("propuesta"):
+        return {**pt, "confianza": min(pt["confianza"], 0.55)}
+    if pt["propuesta"] == p["propuesta"]:
+        conf = p["confianza"] + 0.5 * pt["confianza"] * (1 - p["confianza"])
+        return {**p, "confianza": round(min(conf, 1.0), 3), "por_contenido": True}
+    if any(a[0] == pt["propuesta"] for a in p["alternativas"]):
+        return p
+    return {**p, "alternativas": [*p["alternativas"][:4], [pt["propuesta"], round(pt["confianza"] * 100)]]}
+
+
+def proponer_entrada(con, cfg, bayes, f, pdfs: list, editorial, pdf_titulo, origen_texto: str, canal: str,
+                     texto: str = "") -> dict:
     """La propuesta de carpeta para una entrada (lo mismo al llegar que al repasar los pendientes)."""
     # Texto para buscar parecidos: nombre, título interno, nombres de los PDF de dentro
     # y el mensaje de Telegram con el que llegó (si vino de allí).
     consulta = " ".join([f["nombre"], pdf_titulo or "", (origen_texto or "")[:300], canal,
                          *[p.stem for p in pdfs[:10] if p.name != f["nombre"]]])
-    novela = destino_mapa(f["nombre"], canal) or (None if f["es_carpeta"] else destino_novela(f["nombre"], canal))
+    novela = (destino_editorial(f["nombre"], cfg.raiz) or destino_mapa(f["nombre"], canal)
+              or (None if f["es_carpeta"] else destino_novela(f["nombre"], canal)))
     if novela:
         p = {"propuesta": novela, "confianza": 1.0, "apoyos": VECINOS, "alternativas": [[novela, 100]]}
     elif not f["es_carpeta"] and es_ebook(f["nombre"]):
@@ -430,6 +490,9 @@ def proponer_entrada(con, cfg, bayes, f, pdfs: list, editorial, pdf_titulo, orig
     else:
         p = proponer(con, consulta, editorial)
         p = con_segunda_opinion(p, bayes, rasgos(consulta, editorial, pdf_titulo))
+        if len(texto or "") >= 800:
+            from . import textos
+            p = con_contenido(p, textos.votar_carpeta(con, texto))
         serie = None if es_seguro(p, cfg.auto) else por_serie(bayes, f["nombre"])
         if serie:
             # "DDAL09-06": casi todos los DDAL09 que tenemos están en la misma carpeta.
@@ -489,7 +552,7 @@ def repasar_pendientes(con, cfg, log: "Registro | None" = None, forzar: bool = F
         if not ruta.exists():
             continue  # lo marcará el escaneo
         p = proponer_entrada(con, cfg, bayes, f, _pdfs(ruta), f["editorial"], f["pdf_titulo"],
-                             f["origen_texto"] or "", canal_telegram(con, f["nombre"]))
+                             f["origen_texto"] or "", canal_telegram(con, f["nombre"]), f["texto"] or "")
         if not p.get("propuesta"):
             if f["propuesta"]:  # la que tenía ya no vale (p. ej. una carpeta de assets que se borró)
                 with con:
@@ -564,8 +627,9 @@ def analizar(con, cfg) -> int:
         # y el mensaje de Telegram con el que llegó (si vino de allí).
         origen_texto = texto_telegram(con, f["nombre"])
         canal = canal_telegram(con, f["nombre"])  # "Warhammer 40000 9°Edicion": dice de qué juego es
+        texto = r.get("texto") or ""
         p = proponer_entrada(con, cfg, bayes, f, i["pdfs"], datos.get("editorial"), r.get("pdf_titulo"),
-                             origen_texto, canal)
+                             origen_texto, canal, texto)
         destino = p["propuesta"]
         llm_json = None
         if todo_duplicado:
@@ -593,13 +657,13 @@ def analizar(con, cfg) -> int:
             con.execute(
                 "UPDATE entrada SET tamano=?, n_pdfs=?, paginas=?, pdf_titulo=?, editorial=?, publicado=?, "
                 "portada=?, duplicado_de=?, duplicados=?, propuesta=?, confianza=?, apoyos=?, alternativas=?, "
-                "estado=?, destino=?, auto=?, nota=?, decidido_en=?, origen_texto=? WHERE id=?",
+                "estado=?, destino=?, auto=?, nota=?, decidido_en=?, origen_texto=?, texto=? WHERE id=?",
                 (i["tamano"], len(i["pdfs"]), r.get("paginas"), r.get("pdf_titulo"), datos.get("editorial"),
                  datos.get("publicado"), 1 if "paginas" in r else (-1 if i["principal"] else 0),
                  duplicado_de, n_dup, p["propuesta"], p["confianza"], p["apoyos"],
                  json.dumps(p["alternativas"], ensure_ascii=False), estado,
                  destino if estado == "aprobado" else None, auto, r.get("error"),
-                 int(time.time()) if estado == "aprobado" else None, origen_texto or None, f["id"]),
+                 int(time.time()) if estado == "aprobado" else None, origen_texto or None, texto or None, f["id"]),
             )
         print(f"  {f['nombre']}: {estado} -> {destino or '-'} ({p['confianza']:.0%}, {p['apoyos']} apoyos)"
               f"{'  [Claude]' if auto and llm_json and destino and json.loads(llm_json)['carpeta'] == destino else ''}"
@@ -779,6 +843,93 @@ def ejecutar_borrados(con, cfg, log: Registro) -> int:
     return len(filas)
 
 
+def ejecutar_traslados(con, cfg, log: Registro) -> int:
+    """Lo pedido desde «¿Bien colocado?»: el fichero pasa a otra carpeta y conserva su ficha (se cambia la
+    ruta, no se borra y crea). Nunca se sobrescribe otro fichero."""
+    filas = con.execute("SELECT * FROM traslados WHERE estado='pedido' ORDER BY id").fetchall()
+    carpetas: set[str] = set()
+    for f in filas:
+        origen = cfg.raiz / f["ruta"]
+        nuevo = f"{f['destino']}/{origen.name}"
+        destino = cfg.raiz / nuevo
+        try:
+            if not origen.is_file():
+                raise FileNotFoundError(f"ya no está: {f['ruta']}")
+            if destino.exists():
+                raise FileExistsError(f"ya hay un fichero con ese nombre en {f['destino']}")
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            _renombrar(origen, destino)
+        except OSError as ex:
+            with con:
+                con.execute("UPDATE traslados SET estado='error', nota=?, hecho_en=? WHERE id=?",
+                            (str(ex)[:300], int(time.time()), f["id"]))
+            print(f"  no se pudo mover {f['ruta']}: {ex}", file=sys.stderr)
+            continue
+        with con:
+            con.execute("UPDATE docs SET ruta=? WHERE id=?", (nuevo, f["doc_id"]))
+            con.execute("UPDATE traslados SET estado='hecho', hecho_en=? WHERE id=?", (int(time.time()), f["id"]))
+        log("Mover desde la web", f["ruta"], nuevo, "pedido en «¿Bien colocado?»")
+        carpetas |= {f["ruta"].rsplit("/", 1)[0], f["destino"]}
+        print(f"  movido: {f['ruta']} -> {nuevo}", flush=True)
+    if carpetas:
+        actualizar_catalogo(con, cfg, sorted(carpetas))
+    return len(filas)
+
+
+def _borrable(cfg, rel: str) -> bool:
+    """Solo se borra lo que espera en la Entrada o en un «_Por clasificar», nunca el resto de la biblioteca."""
+    partes = rel.split("/")
+    return ".." not in partes and (partes[0] == cfg.entrada or POR_CLASIFICAR in partes
+                                   or rel.startswith(COMPRIMIDOS_HECHOS + "/"))
+
+
+def ejecutar_eliminados(con, cfg, log: Registro) -> int:
+    """Lo que se pidió eliminar desde la Entrada: se borra del disco (también su comprimido original) y se
+    apunta en «eliminados» para que Telegram no lo vuelva a bajar."""
+    filas = con.execute("SELECT * FROM entrada WHERE estado='eliminar' ORDER BY id").fetchall()
+    tocadas: set[str] = set()
+    for f in filas:
+        rel = f["ruta_actual"]
+        ahora = int(time.time())
+        try:
+            if not _borrable(cfg, rel):
+                raise PermissionError(f"no está en la Entrada ni en «{POR_CLASIFICAR}»: {rel}")
+            ruta = cfg.raiz / rel
+            # Lo que llegó por Telegram con ese nombre y el comprimido del que salió.
+            raiz_nombre = Path(f["nombre"]).stem if not f["es_carpeta"] else f["nombre"]
+            tg = [dict(t) for t in con.execute(
+                "SELECT archivo, tamano, tg_doc_id FROM telegram_msgs WHERE archivo IS NOT NULL")
+                if t["archivo"] in (f["nombre"], Path(rel).name) or Path(t["archivo"]).stem == raiz_nombre]
+            originales = [p for p in (cfg.raiz / COMPRIMIDOS_HECHOS).glob("*")
+                          if p.is_file() and (p.stem == raiz_nombre or p.name in {t["archivo"] for t in tg})]                 if (cfg.raiz / COMPRIMIDOS_HECHOS).is_dir() else []
+            apuntes = [(f["nombre"], f["tamano"], None)] + [(t["archivo"], t["tamano"], t["tg_doc_id"]) for t in tg]                 + [(p.name, p.stat().st_size, None) for p in originales]
+            if ruta.is_dir():
+                shutil.rmtree(ruta)
+            elif ruta.exists():
+                ruta.unlink()
+            for p in originales:
+                p.unlink(missing_ok=True)
+                log("Eliminar", _rel(cfg, p), "", "comprimido original de lo eliminado en la Entrada")
+        except OSError as ex:
+            with con:
+                con.execute("UPDATE entrada SET estado='error', nota=? WHERE id=?", (f"no se pudo eliminar: {ex}"[:300], f["id"]))
+            print(f"  no se pudo eliminar {rel}: {ex}", file=sys.stderr)
+            continue
+        with con:
+            con.executemany("INSERT INTO eliminados (nombre, tamano, tg_doc_id, entrada_id, eliminado_en) "
+                            "VALUES (?, ?, ?, ?, ?)", [(n, t, g, f["id"], ahora) for n, t, g in apuntes])
+            con.execute("UPDATE entrada SET estado='eliminado', movido_en=?, nota='eliminado desde la web' WHERE id=?",
+                        (ahora, f["id"]))
+        ruta_portada_entrada(cfg, f["id"]).unlink(missing_ok=True)
+        log("Eliminar", rel, "", "eliminado desde la Entrada")
+        print(f"  eliminado: {rel}", flush=True)
+        if config_mod.en_areas(cfg.areas, rel):
+            tocadas.add(rel.rsplit("/", 1)[0])
+    if tocadas:
+        actualizar_catalogo(con, cfg, sorted(tocadas))
+    return len(filas)
+
+
 def actualizar_catalogo(con, cfg, carpetas: list[str]) -> None:
     r = sincronizar(con, cfg, carpetas)
     # Un pack que entra en assets (o sale): se rehace el índice de su carpeta madre.
@@ -796,12 +947,19 @@ def actualizar_catalogo(con, cfg, carpetas: list[str]) -> None:
 
 def pasada(con, cfg) -> None:
     log = Registro(cfg)
+    from . import dtrpg  # aquí: importa de este módulo
+    dtrpg.recoger(con, cfg, log)
     escanear(con, cfg, log)
     analizar(con, cfg)
     repasar_pendientes(con, cfg, log)
     entrada_lotes.automatico(con, cfg)
     ejecutar_aprobados(con, cfg, log)
     ejecutar_borrados(con, cfg, log)
+    ejecutar_eliminados(con, cfg, log)
+    ejecutar_traslados(con, cfg, log)
+    from . import fichas_llm, ordenar_ficha  # aquí: importan de este módulo
+    fichas_llm.automatico(con, cfg)
+    ordenar_ficha.automatico(con, cfg)
 
 
 def main(argv=None) -> None:

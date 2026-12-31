@@ -13,6 +13,8 @@ FACETAS = {
     "edicion": "Edición",
     "editorial": "Editorial",
     "serie": "Serie / colección",
+    "compat": "Compatible con",
+    "licencia": "Licencia",
     "tipo": "Tipo",
     "ambientacion": "Ambientación",
     "idioma": "Idioma",

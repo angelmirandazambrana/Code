@@ -57,7 +57,8 @@ CREATE INDEX IF NOT EXISTS ix_extra_estado ON extra(fuente, estado);
 
 -- Lo que llega a la carpeta de entrada (_Inbox): un fichero o una carpeta = un lote.
 -- estado: nuevo (sin analizar), pendiente (revisar), aprobado (en cola para mover),
---         movido, descartado (movido a _Duplicados), desaparecido (lo quitó otro), error.
+--         movido, descartado (movido a _Duplicados), desaparecido (lo quitó otro), error,
+--         eliminar (pedido desde la web) y eliminado (borrado del disco; ver «eliminados»).
 CREATE TABLE IF NOT EXISTS entrada (
     id INTEGER PRIMARY KEY,
     nombre TEXT NOT NULL,               -- nombre con el que llegó
@@ -155,6 +156,86 @@ CREATE TABLE IF NOT EXISTS referencias (
     url TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_referencias_pagina ON referencias(pagina);
+
+-- Lo que se eliminó de verdad desde la Entrada (un zip de STL, algo que no se quiere): para no volver a
+-- bajarlo de Telegram. Una fila por fichero conocido (el de la Entrada, el comprimido original…).
+CREATE TABLE IF NOT EXISTS eliminados (
+    id INTEGER PRIMARY KEY,
+    nombre TEXT NOT NULL,
+    tamano INTEGER,
+    tg_doc_id INTEGER,
+    entrada_id INTEGER,
+    eliminado_en INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_eliminados_tamano ON eliminados(tamano);
+CREATE INDEX IF NOT EXISTS ix_eliminados_tg ON eliminados(tg_doc_id);
+
+-- El texto de las primeras y últimas páginas de cada libro y lo que se saca de él (textos.py).
+CREATE TABLE IF NOT EXISTS textos (
+    doc_id INTEGER PRIMARY KEY,
+    texto TEXT,
+    firma TEXT,                 -- JSON: compat, licencia, copyright
+    huella TEXT,                -- el mismo texto en otro fichero
+    leido_en INTEGER,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_textos_huella ON textos(huella);
+CREATE INDEX IF NOT EXISTS ix_textos_leido ON textos(leido_en);
+CREATE VIRTUAL TABLE IF NOT EXISTS textos_fts USING fts5(
+    texto, content='textos', content_rowid='doc_id', tokenize='unicode61 remove_diacritics 2'
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS textos_vocab USING fts5vocab(textos_fts, row);
+CREATE TRIGGER IF NOT EXISTS textos_ai AFTER INSERT ON textos BEGIN
+    INSERT INTO textos_fts(rowid, texto) VALUES (new.doc_id, new.texto);
+END;
+CREATE TRIGGER IF NOT EXISTS textos_ad AFTER DELETE ON textos BEGIN
+    INSERT INTO textos_fts(textos_fts, rowid, texto) VALUES ('delete', old.doc_id, old.texto);
+END;
+CREATE TRIGGER IF NOT EXISTS textos_au AFTER UPDATE OF texto ON textos BEGIN
+    INSERT INTO textos_fts(textos_fts, rowid, texto) VALUES ('delete', old.doc_id, old.texto);
+    INSERT INTO textos_fts(rowid, texto) VALUES (new.doc_id, new.texto);
+END;
+CREATE TRIGGER IF NOT EXISTS docs_quita_texto AFTER DELETE ON docs BEGIN
+    DELETE FROM textos WHERE doc_id = old.id;
+END;
+
+-- El juego que dicen los libros de texto más parecido (textos.votar_juegos), para avisar de libros que
+-- parecen estar en el juego equivocado.
+CREATE TABLE IF NOT EXISTS votos_texto (
+    doc_id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE,
+    juego TEXT,                 -- carpeta base del juego («RPG/Call of Cthulhu»)
+    confianza REAL,
+    apoyo_propio REAL,          -- qué parte de los votos fue para el juego donde está
+    calculado_en INTEGER
+);
+-- Avisos de «¿Bien colocado?» que ya se miraron y están bien (avisos.py).
+CREATE TABLE IF NOT EXISTS avisos_vistos (
+    doc_id INTEGER NOT NULL,
+    motivo TEXT NOT NULL,
+    visto_en INTEGER,
+    PRIMARY KEY (doc_id, motivo)
+);
+-- Libros de la biblioteca que se pidió mover a otra carpeta desde la web; lo hace el clasificador.
+CREATE TABLE IF NOT EXISTS traslados (
+    id INTEGER PRIMARY KEY,
+    doc_id INTEGER NOT NULL,
+    ruta TEXT NOT NULL,
+    destino TEXT NOT NULL,      -- carpeta, relativa a la raíz
+    estado TEXT NOT NULL DEFAULT 'pedido',  -- pedido | hecho | error
+    nota TEXT,
+    pedido_en INTEGER, hecho_en INTEGER
+);
+
+-- Webs de referencia sobre rol y wargames (página «Enlaces»): la lista vive solo en la base de datos.
+CREATE TABLE IF NOT EXISTS enlaces (
+    id INTEGER PRIMARY KEY,
+    seccion TEXT NOT NULL,      -- datos | noticias | herramientas | comunidad | tiendas | descargas
+    grupo TEXT,                 -- Rol, Wargames y miniaturas, Revistas…
+    nombre TEXT NOT NULL,
+    url TEXT NOT NULL UNIQUE,
+    nota TEXT,
+    creado_en INTEGER
+);
 """
 
 # Columnas añadidas después de la v1: se crean al conectar si faltan.
@@ -174,7 +255,9 @@ COLUMNAS_EXTRA = {
     "ext_codigo": "TEXT",        # código sacado del texto del PDF, si el nombre no lo tiene
     "ext_codigo_orden": "TEXT",
     "ext_titulo": "TEXT",        # título del libro (RPGGeek, wikis o a mano) si no es el del fichero
-    "serie": "TEXT",             # serie o colección (RPGGeek o a mano)
+    "serie": "TEXT",
+    "compat": "TEXT",            # con qué juego dice el texto que es compatible (textos.py)
+    "licencia": "TEXT",          # OGL, ORC, DMs Guild… (textos.py)             # serie o colección (RPGGeek o a mano)
 }
 
 # Editorial unificada: forma -> nombre (lo rellena editoriales.recalcular) y disparadores que
@@ -199,6 +282,7 @@ COLUMNAS_ENTRADA = {
     "origen_texto": "TEXT",      # mensaje de Telegram que acompañaba al fichero
     "llm": "TEXT",               # lo que dijo Claude (JSON: carpeta, seguridad, juego, tipo, motivo)
     "a_mano": "TEXT",            # JSON {campo: valor} escrito al decidir; pasa al catálogo al moverlo
+    "texto": "TEXT",             # primeras y últimas páginas del PDF principal (votan por el contenido)
 }
 
 # Búsqueda de texto. Va aparte del esquema porque usa columnas que añade _migrar (ext_titulo).
@@ -274,6 +358,8 @@ def _migrar(con: sqlite3.Connection) -> None:
     _crear_fts(con)
     con.execute("CREATE INDEX IF NOT EXISTS ix_ext_editorial ON docs(ext_editorial)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_serie ON docs(serie)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_compat ON docs(compat)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_licencia ON docs(licencia)")
     con.executescript(ESQUEMA_EDITORIALES)
     if "editorial_unif" in nuevas:  # hasta que se recalculen los alias, la editorial tal cual
         con.execute("UPDATE docs SET editorial_unif = COALESCE(editorial, ext_editorial)")

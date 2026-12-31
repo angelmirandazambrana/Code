@@ -90,3 +90,50 @@ def test_ref_en_efectivos():
     assert (v["publicado"], v["publicado_mes"], v["ext_editorial"]) == (1980, 6, "TSR")
     v = _efectivos({"ref": {"publicado": 1980, "mes": 6}, "geek": {"elegido": {"anio": 1981}}}, "x.pdf")
     assert (v["publicado"], v["publicado_mes"]) == (1981, None)
+
+
+PAGINA_WAYNE = """<html><body>
+<center><img src="images/lines/blackplain_divider.gif"></center>
+<img src="x.jpg"><font face="Arial" size="4"><b>Cthulhu Companion: Ghastly Adventures &amp; Erudite Lore</b></font>
+<br><font size="2"><p>Sections: The Cthulhu Mythos (Tierney).<p>1983 ... 64 pages ... CHAO 2304 ... ISBN 0933635060<p>
+<A HREF="x">Check Wayne's Books Inventory</A></font>
+<center><img src="images/lines/blackplain_divider.gif"></center>
+<font size="4"><b>Classic Traveller [BOX SET]</b></font><br><font size="2">"Rules." 1977, 1981 ... GDW 301 Check Wayne's
+Books Inventory</font>
+<center><img src="images/lines/blackplain_divider.gif"></center>
+<font size="4"><b>Alien Hunger </b></font><br><font size="2">(1991) "Alien Hunger is a Jumpstart kit."</font>
+<center><img src="images/lines/blackplain_divider.gif"></center>
+<font size="4"><b>Guide to the Sabbat</b></font><br><font size="2">[Unavailable]</font>
+</body></html>"""
+
+
+def test_productos_wayne():
+    ps = R.productos_wayne(PAGINA_WAYNE, "CallofCthulhu")
+    assert [(p["titulo"], p["anio"], p["editorial"], p["codigo"], p["isbn"]) for p in ps] == [
+        ("Cthulhu Companion: Ghastly Adventures & Erudite Lore", 1983, "Chaosium", "CHAO2304", "9780933635067"),
+        ("Classic Traveller", 1977, "GDW", "GDW301", None),
+        ("Alien Hunger", 1991, None, None, None),
+    ]
+
+
+def test_editorial_y_codigo_wayne():
+    assert R._editorial_y_codigo("Games Workshop 010247 / CHAO 2317-H") == ("Games Workshop", "CHAO2317H")
+    assert R._editorial_y_codigo("Sandy Petersen & Lynn Willis") == (None, None)
+
+
+def test_paginas_wayne(tmp_path):
+    for c in ("RPG/Call of Cthulhu", "RPG/D&D", "RPG/Vampire - The Masquerade"):
+        (tmp_path / c).mkdir(parents=True)
+    portada = ('<a href="CallofCthulhu.html">Call of Cthulhu</a> <a href="ForgottenRealms.html">Forgotten Realms</a>'
+               '<a href="VampireTheMasquerade.html">Vampire: The Masquerade</a> <a href="WhatsNew.html">New</a>'
+               '<a href="Talisman.html">Talisman</a>')
+    assert R.paginas_wayne(portada, tmp_path) == [
+        ("CallofCthulhu", ("RPG/Call of Cthulhu/",)), ("ForgottenRealms", ("RPG/D&D/",)),
+        ("VampireTheMasquerade", ("RPG/Vampire - The Masquerade/",))]
+
+
+def test_ref_de_wayne_en_efectivos():
+    v = _efectivos({"ref": {"publicado": 1983, "editorial": "Chaosium", "isbn": "9780933635060", "fuente": "wayne"}},
+                   "x.pdf")
+    assert (v["publicado"], v["ext_editorial"], v["isbn"]) == (1983, "Chaosium", "9780933635060")
+    assert '"publicado": "wayne"' in v["origen"] and '"isbn": "wayne"' in v["origen"]

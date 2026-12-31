@@ -8,7 +8,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # bsdtar (libarchive): descomprimir zip, rar y 7z de la carpeta de entrada.
 # 7-Zip: lo que bsdtar no sabe abrir (zip con Deflate64, p. ej.).
-RUN apt-get update     && apt-get install -y --no-install-recommends libarchive-tools 7zip     && rm -rf /var/lib/apt/lists/*
+# 7zip-rar (de «non-free»): el descompresor de RAR que el 7-Zip de Debian no trae; sin él, algunos RAR fallan
+# con «Unsupported Method».
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends libarchive-tools 7zip 7zip-rar \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt .

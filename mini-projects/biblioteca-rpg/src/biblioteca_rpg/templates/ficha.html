@@ -83,6 +83,58 @@
   </div>
 </article>
 
+{% if firma and (firma.compat or firma.licencia or firma.copyright) %}
+<section class="del-texto">
+  <h2>Lo que dice el propio libro</h2>
+  <dl class="datos">
+    {% if firma.compat %}<dt>Compatible con</dt><dd>{% for c in firma.compat %}<a href="{{ filtro('compat', c) }}">{{ c }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</dd>{% endif %}
+    {% if firma.licencia %}<dt>Licencia</dt><dd>{% for c in firma.licencia %}{% if loop.first %}<a href="{{ filtro('licencia', c) }}">{{ c }}</a>{% else %}{{ c }}{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</dd>{% endif %}
+    {% if firma.copyright %}<dt>Copyright</dt><dd>© {{ firma.copyright.anio }} {{ firma.copyright.titular }}</dd>{% endif %}
+  </dl>
+  <p class="tenue">Sacado del texto de sus primeras y últimas páginas.</p>
+</section>
+{% endif %}
+
+{% if material_dg %}
+<section class="hermanos material-dg">
+  <h2>Material oficial de Decision Games</h2>
+  <p class="tenue">Del Drive de Decision Games: las reglas al día («E-Rules») y el módulo de Vassal de cada número.</p>
+  {% for n in material_dg.numeros %}
+  <h3>{{ n.titulo }}</h3>
+  <ul class="lista-simple">
+    {% for r in n.revistas %}<li>Revista: <a href="/libro/{{ r.id }}">{{ r.nombre }}</a></li>{% endfor %}
+    {% for f in n.reglas %}<li>Reglas: {% if f.doc_id %}<a href="/libro/{{ f.doc_id }}">{{ f.nombre }}</a>{% else %}<a href="/oficial-dg?r={{ f.ruta|urlencode }}">{{ f.nombre }}</a>{% endif %}{% if f.sub %} <span class="tenue">({{ f.sub }})</span>{% endif %}</li>{% endfor %}
+    {% for f in n.vassal %}<li>Vassal: <a href="/oficial-dg?r={{ f.ruta|urlencode }}">{{ f.nombre }}</a>{% if smb %} <button class="boton" type="button" data-copiar="{{ smb }}\{{ f.ruta|replace('/', '\\') }}">Copiar ruta</button>{% endif %}</li>{% endfor %}
+    {% if not n.reglas %}<li class="tenue">Decision Games no tiene reglas oficiales de este número.</li>{% endif %}
+    {% if not n.vassal %}<li class="tenue">No hay módulo de Vassal oficial de este número.</li>{% endif %}
+  </ul>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if mismo_texto %}
+<section class="mismo-texto">
+  <h2>El mismo libro en otro fichero</h2>
+  <p class="tenue">Tienen el mismo texto: puede ser una copia con otro nombre o con otra portada.</p>
+  <ul>{% for h in mismo_texto %}<li><a href="/libro/{{ h.id }}">{{ h.titulo }}</a> <span class="tenue ruta">{{ h.carpeta }}</span></li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+{% if parecidos %}
+<section class="hermanos">
+  <h2>Libros parecidos</h2>
+  <p class="tenue">Por su contenido: comparten las palabras menos corrientes de sus primeras páginas.</p>
+  <ul class="rejilla compacta">
+    {% for h in parecidos %}
+      <li class="tarjeta"><a href="/libro/{{ h.id }}" title="{{ h.carpeta }}">
+        <div class="portada"><img src="/portada/{{ h.id }}.jpg" alt="" loading="lazy"></div>
+        <h2 title="{{ h.titulo }}">{{ h.titulo }}</h2>
+      </a></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 {% if hermanos %}
 <section class="hermanos">
   <h2>En la misma carpeta</h2>

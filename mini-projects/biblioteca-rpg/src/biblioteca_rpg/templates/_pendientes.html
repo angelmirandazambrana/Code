@@ -1,0 +1,18 @@
+{# Pestañas de «Por decidir»: lo que espera una decisión tuya, y lo que ya está en la biblioteca sin carpeta exacta. #}
+{% macro pestanas(activa) -%}
+{%- set p = por_decidir() -%}
+<nav class="pestanas" aria-label="Por decidir">
+  <a href="/entrada" class="pestana{% if activa == 'entrada' %} activa{% endif %}"{% if activa == 'entrada' %} aria-current="page"{% endif %}>
+    Entrada <span class="n">{{ p.entrada }}</span>
+    <span class="ayuda">Ficheros nuevos que no se han movido solos: ¿a qué carpeta van?</span></a>
+  <a href="/revisar" class="pestana{% if activa == 'fichas' %} activa{% endif %}"{% if activa == 'fichas' %} aria-current="page"{% endif %}>
+    Fichas de RPGGeek <span class="n">{{ p.fichas }}</span>
+    <span class="ayuda">¿Es esta su ficha? Si no decides, el libro sigue sin esos datos. No mueve nada.</span></a>
+  <a href="/sin-carpeta" class="pestana{% if activa == 'sin_carpeta' %} activa{% endif %}"{% if activa == 'sin_carpeta' %} aria-current="page"{% endif %}>
+    Sin carpeta exacta <span class="n">{{ "{:,}".format(p.sin_carpeta).replace(",", ".") }}</span>
+    <span class="ayuda">Ya están en la biblioteca, en «_Por clasificar» de su juego. No hace falta hacer nada.</span></a>
+  <a href="/colocacion" class="pestana{% if activa == 'colocacion' %} activa{% endif %}"{% if activa == 'colocacion' %} aria-current="page"{% endif %}>
+    ¿Bien colocado? <span class="n">{{ "{:,}".format(p.colocacion).replace(",", ".") }}</span>
+    <span class="ayuda">Su texto no cuadra con su carpeta. Son avisos: puedes moverlo o dejarlo.</span></a>
+</nav>
+{%- endmacro %}

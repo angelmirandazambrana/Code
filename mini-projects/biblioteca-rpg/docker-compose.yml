@@ -66,6 +66,8 @@ services:
       ENTRADA_LOTES: "${ENTRADA_LOTES:-on}"
       ENTRADA_LOTES_HORA: "${ENTRADA_LOTES_HORA:-3}"
       ENTRADA_LOTES_BUSQUEDAS_DIA: "${ENTRADA_LOTES_BUSQUEDAS_DIA:-20}"
+      # Para comprobar en RPGGeek/BGG que existen los juegos nuevos de la Entrada (gratis; vacío = solo la web).
+      BGG_TOKEN: "${BGG_TOKEN:-}"
       # Posts nuevos de subreddits de rol como pistas (aplicación de solo lectura; sin claves, no se lee).
       REDDIT_CLIENT_ID: "${REDDIT_CLIENT_ID:-}"
       REDDIT_CLIENT_SECRET: "${REDDIT_CLIENT_SECRET:-}"
@@ -75,6 +77,27 @@ services:
       - "${BIBLIOTECA_HOST}:/biblioteca"      # lectura y ESCRITURA
       - "${DATOS_HOST}:/datos"
     mem_limit: 768m
+    cpus: "1"
+
+  # Descarga de tu biblioteca de DriveThruRPG a _Inbox/_DriveThruRPG (luego el clasificador la recoge).
+  # Igual que telegram: biblioteca en solo lectura y escritura SOLO en la entrada. Sin DTRPG_API_KEY, en espera.
+  dtrpg:
+    image: biblioteca-rpg:latest
+    container_name: biblioteca-dtrpg
+    depends_on: [web]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-100}"
+    command: ["python", "-m", "biblioteca_rpg.dtrpg", "vigilar"]
+    environment:
+      DTRPG_API_KEY: "${DTRPG_API_KEY:-}"   # Account > Application keys en drivethrurpg.com
+      DTRPG_CADA_HORAS: "${DTRPG_CADA_HORAS:-12}"
+      BIBLIOTECA_ENTRADA: "${ENTRADA:-_Inbox}"
+      TZ: "${TZ:-Europe/Madrid}"
+    volumes:
+      - "${BIBLIOTECA_HOST}:/biblioteca:ro"
+      - "${BIBLIOTECA_HOST}/${ENTRADA:-_Inbox}:/biblioteca/${ENTRADA:-_Inbox}"   # escritura solo aquí
+      - "${DATOS_HOST}:/datos"
+    mem_limit: 256m
     cpus: "1"
 
   # Descarga de Telegram a _Inbox. Ve la biblioteca en solo lectura (para no bajar lo que ya

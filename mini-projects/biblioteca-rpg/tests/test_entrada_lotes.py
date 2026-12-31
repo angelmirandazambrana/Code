@@ -19,8 +19,8 @@ def r(**k):
 
 def test_decidir_alta_media_y_baja():
     assert decidir(r(), [], JUEGOS, {})[:2] == ("RPG/Cairn/Adventures", True)
-    # Media: solo si el clasificador también apuntaba a ese juego.
-    assert decidir(r(seguridad="media"), [["RPG/Otra/Misc", 30]], JUEGOS, {})[:2] == ("RPG/Cairn/Adventures", False)
+    # Media: a su carpeta si el clasificador también apuntaba a ese juego; si no, a «_Por clasificar» del juego.
+    assert decidir(r(seguridad="media"), [["RPG/Otra/Misc", 30]], JUEGOS, {})[:2] == ("RPG/Cairn/_Por clasificar", True)
     assert decidir(r(seguridad="media"), [["RPG/Cairn/Settings", 25]], JUEGOS, {})[:2] == ("RPG/Cairn/Adventures", True)
     # Baja: la carpeta sirve de primera opción, pero no se mueve.
     assert decidir(r(seguridad="baja"), [], JUEGOS, {})[:2] == ("RPG/Cairn/Adventures", False)
@@ -34,14 +34,61 @@ def test_decidir_juego_nuevo():
     assert decidir(r(juego="Scrawl", en_lista=False, tipo="Core Rules"), [], JUEGOS, v)[:2] == \
         ("RPG/Scrawl/Core Rules", True)
     assert decidir(r(juego="Otro", en_lista=False), [], JUEGOS, v)[:2] == (None, False)  # sin comprobar
-    assert decidir(r(juego="Scrawl", en_lista=False, seguridad="media"), [], JUEGOS, v)[1] is False
+    # Media de un juego nuevo que existe (RPGGeek, BGG o la web): se coloca.
+    assert decidir(r(juego="Scrawl", en_lista=False, seguridad="media"), [], JUEGOS, v)[:2] ==         ("RPG/Scrawl/Adventures", True)
+    v["Scrawl"]["fuente"] = "rpggeek"
+    assert decidir(r(juego="Scrawl", en_lista=False), [], JUEGOS, v)[2] == "juego nuevo comprobado en RPGGeek"
+    assert decidir(r(juego="Otro", en_lista=False, seguridad="media"), [], JUEGOS, v)[:2] == (None, False)
+
+
+def test_nombre_geek():
+    assert entrada_lotes._nombre_geek("Mecha Hack", "The Mecha Hack") == "The Mecha Hack"
+    assert entrada_lotes._nombre_geek("Girl Frame", "GIRL FRAME") == "Girl Frame"
+    assert entrada_lotes._nombre_geek("Glory is Fleeting", "Glory is Fleeting: Wargames Rules and Army Lists") ==         "Glory is Fleeting"
+    assert entrada_lotes._nombre_geek("Labyrinth", "Labyrinth: The War on Terror") == "Labyrinth"
+    assert entrada_lotes._nombre_geek("Skarrd", "Skarr") is None
+
+
+def test_comprobar_en_geek(tmp_path, monkeypatch):
+    monkeypatch.setenv("BIBLIOTECA_RAIZ", str(tmp_path / "biblio"))
+    monkeypatch.setenv("BIBLIOTECA_DATOS", str(tmp_path / "datos"))
+    (tmp_path / "biblio").mkdir()
+    from biblioteca_rpg import config, db
+    cfg = config.cargar()
+    con = db.conectar(cfg.db)
+    monkeypatch.setattr(entrada_lotes, "catalogo_juegos", lambda con: ("", JUEGOS))
+    respuestas = [r(juego="Mecha Hack", en_lista=False, seguridad="media", editorial="Absolute Tabletop"),
+                  r(juego="Skarrd", en_lista=False, tipo_juego="wargame"),
+                  r(juego="Baja", en_lista=False, seguridad="baja"), r()]
+    with con:
+        for i, x in enumerate(respuestas, 1):
+            con.execute("INSERT INTO entrada (id, nombre, ruta_actual, estado, llm) VALUES (?, ?, ?, 'pendiente', ?)",
+                        (i, f"f{i}.pdf", f"_Inbox/f{i}.pdf", json.dumps({"origen": "lote", "respuesta": x})))
+
+    class Falso:
+        def __init__(self):
+            self.pedidos = []
+
+        def buscar(self, texto, tipo):
+            self.pedidos.append((texto, tipo))
+            return [{"id": 1, "nombre": "The Mecha Hack"}] if texto == "Mecha Hack" else []
+
+    falso = Falso()
+    assert entrada_lotes.comprobar_en_geek(con, cfg, cliente=falso) == 1
+    assert falso.pedidos == [("Mecha Hack", "rpg"), ("Skarrd", "boardgame")]
+    v = entrada_lotes._leer(cfg, entrada_lotes.VERIFICADOS, {})
+    assert v == {"Mecha Hack": {"existe": True, "nombre_oficial": "The Mecha Hack", "editorial": "Absolute Tabletop",
+                                "tipo_juego": "rol", "fuente": "rpggeek"}}
+    # Lo ya buscado no se vuelve a pedir.
+    assert entrada_lotes.comprobar_en_geek(con, cfg, cliente=falso) == 0 and len(falso.pedidos) == 2
 
 
 def test_nuevos_a_comprobar():
     filas = [{"llm": json.dumps({"respuesta": x})} for x in (
         r(juego="Nuevo", en_lista=False), r(juego="Nuevo", en_lista=False), r(juego="cairn", en_lista=False),
-        r(juego="Dudoso", en_lista=False, seguridad="media"), r())]
-    assert entrada_lotes._nuevos_de(filas, JUEGOS) == {"Nuevo": {"tipo_juego": "rol", "editorial": "", "n": 2}}
+        r(juego="Medio", en_lista=False, seguridad="media"), r(juego="Dudoso", en_lista=False, seguridad="baja"), r())]
+    assert entrada_lotes._nuevos_de(filas, JUEGOS) == {"Nuevo": {"tipo_juego": "rol", "editorial": "", "n": 2},
+                                                       "Medio": {"tipo_juego": "rol", "editorial": "", "n": 1}}
 
 
 def test_alternativas_y_grupos_con_claude():

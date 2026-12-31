@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_entrada.html" import datos_entrada, campos_libro %}
+{% from "_pendientes.html" import pestanas %}
 {% block titulo %}Entrada · Biblioteca{% endblock %}
 {% block contenido %}
 {% macro grupo_form(g, vista) %}
@@ -32,6 +33,8 @@
       <div class="acciones">
         <button class="boton mini" type="button" data-marcar-todos>Marcar / desmarcar todos</button>
         <button class="boton principal" type="submit">Mover los marcados</button>
+        <button class="boton peligro" type="submit" name="accion" value="eliminar" formnovalidate
+                onclick="return confirm('Los marcados se borrarán del disco para siempre y no se volverán a descargar. ¿Eliminarlos?')">Eliminar los marcados</button>
       </div>
       <ul class="grupo-lista">
         {% for e in g.entradas %}
@@ -47,7 +50,8 @@
   </details>
 {% endmacro %}
 <section class="entrada">
-  <h1>Entrada</h1>
+  <h1>Por decidir</h1>
+  {{ pestanas('entrada') }}
   <p class="tenue">
     Lo que llega a <code>{{ carpeta_entrada }}</code> se analiza solo en un par de minutos.
     {% if auto %}Lo que está muy claro (≥ {{ (auto * 100)|round|int }}% y varios libros parecidos de acuerdo) se mueve sin preguntar y sale en <a href="/novedades">Novedades</a>;{% endif %}
@@ -130,6 +134,8 @@
           <div class="acciones">
             <button class="boton principal" type="submit" name="accion" value="mover">Mover</button>
             <button class="boton" type="submit" name="accion" value="descartar" formnovalidate>Descartar</button>
+            <button class="boton peligro" type="submit" name="accion" value="eliminar" formnovalidate
+                    title="Borrar el fichero del disco y no volver a bajarlo" onclick="return confirm('Se borrará del disco para siempre y no se volverá a descargar. ¿Eliminar?')">Eliminar</button>
             {% if e.estado == 'error' %}<button class="boton" type="submit" name="accion" value="reintentar">Reintentar</button>{% endif %}
           </div>
         </form>

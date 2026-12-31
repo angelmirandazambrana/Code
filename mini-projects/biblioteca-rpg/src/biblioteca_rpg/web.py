@@ -16,10 +16,14 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from . import avisos as avisos_mod
 from . import config as config_mod
+from . import enlaces as enlaces_mod
 from . import estadisticas as est_mod
 from . import explicar as explicar_mod
 from . import manual as manual_mod
+from . import revistas_dg
+from . import textos as textos_mod
 from .clasificador import POR_CLASIFICAR, es_destino
 from .consultas import FACETAS, NO, ORDENES, SIN_VALOR, buscar, consulta_fts, facetas, subcarpetas
 from .db import conectar
@@ -67,14 +71,34 @@ plantillas.env.filters["qp"] = quote_plus
 plantillas.env.filters["ext"] = lambda nombre: (nombre or "").rsplit(".", 1)[-1].upper() if "." in (nombre or "") else ""
 # Cambia en cada arranque: el navegador recarga CSS/JS tras una actualización.
 plantillas.env.globals["version"] = str(int(time.time()))
-plantillas.env.globals["pendientes_revisar"] = lambda: _con().execute(
-    "SELECT COUNT(*) FROM extra WHERE fuente='geek' AND estado='pendiente'").fetchone()[0]
-plantillas.env.globals["pendientes_entrada"] = lambda: _con().execute(
-    "SELECT COUNT(*) FROM entrada WHERE estado IN ('pendiente', 'error')").fetchone()[0]
+
+
+def pendientes(con=None) -> dict:
+    """Lo que espera en «Por decidir»: la Entrada y las fichas dudosas te esperan a ti; lo de «sin carpeta
+    exacta» ya está en la biblioteca y no hace falta tocarlo."""
+    con = con or _con()
+    return {
+        "entrada": con.execute("SELECT COUNT(*) FROM entrada WHERE estado IN ('pendiente', 'error')").fetchone()[0],
+        "fichas": con.execute("SELECT COUNT(*) FROM extra WHERE fuente='geek' AND estado='pendiente'").fetchone()[0],
+        "sin_carpeta": _cacheado(con, ("sin_carpeta_n",), lambda: con.execute(
+            "SELECT COUNT(*) FROM docs WHERE carpeta LIKE ?", (f"%{POR_CLASIFICAR}%",)).fetchone()[0]),
+        "colocacion": len(_avisos(con)),
+    }
+
+
+def _avisos(con) -> list[dict]:
+    """Los avisos de «¿Bien colocado?» (cambian también al votar, al marcar «está bien» o al mover)."""
+    marca = tuple(con.execute("SELECT (SELECT COUNT(*) || MAX(calculado_en) FROM votos_texto), "
+                              "(SELECT COUNT(*) FROM avisos_vistos), (SELECT COUNT(*) || MAX(id) FROM traslados "
+                              "WHERE estado='pedido'), (SELECT MAX(leido_en) FROM textos)").fetchone())
+    return _cacheado(con, ("avisos", marca), lambda: avisos_mod.lista(con))
+
+
+plantillas.env.globals["por_decidir"] = pendientes
 plantillas.env.globals["hay_telegram"] = lambda: _con().execute(
     "SELECT EXISTS (SELECT 1 FROM telegram_canales)").fetchone()[0]
-NOMBRE_FUENTE = {"pdf": "el PDF", "rpgitem": "RPGGeek", "boardgame": "BoardGameGeek", "ref": "las wikis",
-                 "nombre": "el nombre del fichero", "mano": "ti (escrito a mano)"}
+NOMBRE_FUENTE = {"pdf": "el PDF", "texto": "el copyright del propio libro", "rpgitem": "RPGGeek", "boardgame": "BoardGameGeek", "ref": "las wikis",
+                 "wayne": "Wayne's Books", "nombre": "el nombre del fichero", "mano": "ti (escrito a mano)"}
 
 
 _cache: dict = {}
@@ -84,7 +108,8 @@ def _cacheado(con, clave, calcular):
     """Facetas y subcarpetas solo cambian cuando el indexador añade, cambia o borra ficheros
     (o cuando se recalculan los nombres unificados de las editoriales)."""
     version = tuple(con.execute(
-        "SELECT COUNT(*), MAX(id), MAX(actualizado_en), (SELECT COUNT(*) || MAX(forma) FROM editorial_alias) "
+        "SELECT COUNT(*), MAX(id), MAX(actualizado_en), (SELECT COUNT(*) || MAX(forma) FROM editorial_alias), "
+        "(SELECT COUNT(*) || MAX(decidido_en) FROM entrada WHERE destino IS NOT NULL) "
         "FROM docs").fetchone())
     if _cache.get("version") != version:
         _cache.clear()
@@ -168,7 +193,25 @@ def inicio(request: Request, q: str = "", carpeta: str = "", orden: str = "", pa
         "total_catalogo": con.execute("SELECT COUNT(*) FROM docs").fetchone()[0],
         # Lo que aún está en la Entrada no está en el catálogo, pero también se busca (sin filtros).
         "en_entrada": buscar_en_entrada(con, q) if q and not filtros and not carpeta else [],
+        "por_dentro": buscar_por_dentro(con, q, {r["id"] for r in res["filas"]}) if q and not filtros and not carpeta
+        else [],
     })
+
+
+def buscar_por_dentro(con, q: str, ya: set, limite: int = 24) -> list[dict]:
+    """Libros que no lo dicen en el título pero sí dentro (primeras y últimas páginas), con el trozo."""
+    fts = consulta_fts(q)
+    if not fts:
+        return []
+    try:
+        filas = con.execute(
+            "SELECT d.id, COALESCE(d.ext_titulo, d.titulo) AS titulo, d.carpeta, "
+            "snippet(textos_fts, 0, '[[', ']]', '…', 14) AS trozo FROM textos_fts "
+            "JOIN docs d ON d.id = textos_fts.rowid WHERE textos_fts MATCH ? ORDER BY bm25(textos_fts) LIMIT ?",
+            (fts, limite + len(ya))).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [dict(f) for f in filas if f["id"] not in ya][:limite]
 
 
 def buscar_en_entrada(con, q: str, limite: int = 24) -> list[dict]:
@@ -229,7 +272,25 @@ def ficha(request: Request, doc_id: int):
     )
     borrado = con.execute("SELECT * FROM borrados WHERE doc_id=? AND estado IN ('pedido', 'error') "
                           "ORDER BY id DESC LIMIT 1", (doc_id,)).fetchone()
+    # Lo que dice el texto del libro: firma, el mismo texto en otro fichero y libros parecidos.
+    fila_texto = con.execute("SELECT firma FROM textos WHERE doc_id=?", (doc_id,)).fetchone()
+    firma = json.loads(fila_texto["firma"]) if fila_texto and fila_texto["firma"] else None
+
+    def tarjetas(ids):
+        if not ids:
+            return []
+        filas = {r["id"]: r for r in con.execute(
+            f"SELECT id, COALESCE(ext_titulo, titulo) AS titulo, carpeta FROM docs WHERE id IN ({','.join('?' * len(ids))})",
+            ids)}
+        return [filas[i] for i in ids if i in filas]
+    try:
+        parecidos = tarjetas([p["doc_id"] for p in textos_mod.parecidos(con, doc_id, 8)]) if fila_texto else []
+    except sqlite3.OperationalError:  # índice de texto a medio construir
+        parecidos = []
+    mismo_texto = tarjetas(textos_mod.mismo_texto(con, doc_id)) if fila_texto else []
     return plantillas.TemplateResponse(request, "ficha.html", {
+        "material_dg": revistas_dg.material(con, cfg.raiz, d["ruta"]), "smb": (cfg.ruta_smb or "").rstrip("\\"),
+        "firma": firma, "parecidos": parecidos, "mismo_texto": mismo_texto,
         "d": d, "hermanos": hermanos, "borrado": borrado, "migas": migas, "ruta_red": ruta_red,
         "enlace_tienda": f"{tienda}/en/browse?keyword={quote_plus(busqueda)}",
         "nombre_tienda": "Wargame Vault" if es_wargame else "DriveThruRPG",
@@ -563,18 +624,25 @@ def entrada(request: Request, vista: str = ""):
 
 
 @app.post("/entrada/lote")
-def decidir_lote(destino: Annotated[str, Form()], ids: Annotated[list[int] | None, Form()] = None,
-                 vista: Annotated[str, Form()] = "grupos", destino_otra: Annotated[str, Form()] = ""):
-    """Mueve de golpe los marcados de un grupo a la carpeta elegida (la ejecuta el clasificador)."""
+def decidir_lote(destino: Annotated[str, Form()] = "", ids: Annotated[list[int] | None, Form()] = None,
+                 vista: Annotated[str, Form()] = "grupos", destino_otra: Annotated[str, Form()] = "",
+                 accion: Annotated[str, Form()] = "mover"):
+    """Mueve (o elimina) de golpe los marcados de un grupo (lo ejecuta el clasificador)."""
+    vista = vista if vista in ("grupos", "por_clasificar") else "grupos"
+    if not ids:
+        return RedirectResponse(f"/entrada?vista={vista}", status_code=303)
+    con = _con()
+    if accion == "eliminar":
+        with con:
+            con.execute(f"UPDATE entrada SET estado='eliminar', destino=NULL, nuevo_nombre=NULL, auto=0, decidido_en=?, "
+                        f"nota=NULL WHERE (estado IN ('pendiente', 'error') OR (estado='movido' AND ruta_actual LIKE ?)) "
+                        f"AND id IN ({','.join('?' * len(ids))})", (int(time.time()), f"%/{POR_CLASIFICAR}/%", *ids))
+        return RedirectResponse(f"/entrada?vista={vista}", status_code=303)
     if destino == "__otra" or (destino_otra.strip() and not destino):
         destino = destino_otra
     valido = destino_valido(cfg, destino)
     if not valido:
         raise HTTPException(400, f"Carpeta no válida: «{destino}»")
-    vista = vista if vista in ("grupos", "por_clasificar") else "grupos"
-    if not ids:
-        return RedirectResponse(f"/entrada?vista={vista}", status_code=303)
-    con = _con()
     with con:
         # Solo los que siguen pendientes: lo que ya está en cola o movido no se toca.
         # Solo los pendientes y lo que espera en una carpeta "_Por clasificar".
@@ -647,6 +715,9 @@ def api_explicar(entrada_id: int, texto: Annotated[str, Form()] = ""):
     try:
         return JSONResponse(explicar_mod.proponer(con, cfg, _entrada_dict(f), texto, carpetas))
     except Exception as ex:  # la API caída o sin saldo no debe romper la página
+        if "credit balance is too low" in str(ex):
+            return JSONResponse({"error": "La cuenta de Anthropic no tiene saldo: recárgala en console.anthropic.com "
+                                          "(Plans & Billing). Mientras, elige la carpeta abajo."})
         return JSONResponse({"error": f"{type(ex).__name__}: {ex}"[:300]})
 
 
@@ -667,6 +738,8 @@ def decidir_entrada(entrada_id: int, accion: str = Form(...), destino: str = For
         cambios = ("nuevo", None, None, 0)
     elif accion == "descartar":
         cambios = ("aprobado", DUPLICADOS, None, 0)
+    elif accion == "eliminar":  # se borra del disco (lo hace el clasificador) y no se vuelve a bajar
+        cambios = ("eliminar", None, None, 0)
     elif accion == "mover":
         elegido = destino_otra if destino == "__otra" or (destino_otra.strip() and not destino) else destino
         valido = destino_valido(cfg, elegido)
@@ -786,6 +859,16 @@ def _indice_carpetas(con) -> list[tuple[str, str, str, int]]:
                 totales.setdefault(ruta, 0)
         except sqlite3.OperationalError:
             pass  # aún no hay índice de packs
+        # Las carpetas nuevas elegidas en la Entrada: existen en cuanto se deciden, aunque el clasificador
+        # aún no haya movido el fichero o el indexador no lo haya catalogado.
+        # Lo ya movido solo si la carpeta sigue ahí (luego se pudo reorganizar).
+        for destino, solo_movido in con.execute("SELECT destino, MIN(estado = 'movido') FROM entrada WHERE destino IS NOT NULL "
+                                           "AND estado IN ('aprobado', 'nuevo', 'movido') GROUP BY destino"):
+            if destino in totales or solo_movido and not (cfg.raiz / destino).is_dir():
+                continue
+            partes = destino.strip("/").split("/")
+            for i in range(1, len(partes) + 1):
+                totales.setdefault("/".join(partes[:i]), 0)
         return [(c, normalizar(c), normalizar(c.rsplit("/", 1)[-1]), n)
                 for c, n in totales.items() if es_destino(c)]
     return _cacheado(con, ("carpetas",), calcular)
@@ -1047,6 +1130,94 @@ def telegram(request: Request, estado: str = ""):
     })
 
 
+@app.get("/por-decidir")
+def por_decidir():
+    """La pestaña que tenga algo: primero la Entrada, luego las fichas."""
+    p = pendientes()
+    destino = "/entrada" if p["entrada"] or not p["fichas"] else "/revisar"
+    return RedirectResponse(destino, status_code=303)
+
+
+@app.get("/sin-carpeta", response_class=HTMLResponse)
+def sin_carpeta(request: Request):
+    """Libros en carpetas «_Por clasificar»: ya están en la biblioteca, pero no en la carpeta de su edición."""
+    con = _con()
+    filas = _cacheado(con, ("sin_carpeta",), lambda: [dict(r) for r in con.execute(
+        "SELECT carpeta, COUNT(*) AS n FROM docs WHERE carpeta LIKE ? GROUP BY carpeta ORDER BY n DESC, carpeta",
+        (f"%{POR_CLASIFICAR}%",))])
+    return plantillas.TemplateResponse(request, "sin_carpeta.html", {
+        "carpetas": filas, "total": sum(f["n"] for f in filas),
+        "url_carpeta": lambda c: "/?" + urlencode({"carpeta": c}),
+    })
+
+
+@app.get("/colocacion", response_class=HTMLResponse)
+def colocacion(request: Request, motivo: str = "", pedido: int = 0):
+    """«¿Bien colocado?»: libros cuyo texto no cuadra con su carpeta."""
+    con = _con()
+    todos = _avisos(con)
+    cuenta = {m: sum(a["motivo"] == m for a in todos) for m in avisos_mod.MOTIVOS}
+    filas = [a for a in todos if not motivo or a["motivo"] == motivo][:300]
+    return plantillas.TemplateResponse(request, "colocacion.html", {
+        "avisos": filas, "total": len(todos), "cuenta": cuenta, "motivos": avisos_mod.MOTIVOS,
+        "motivo": motivo, "pedido": pedido})
+
+
+@app.post("/colocacion/{doc_id}")
+def decidir_colocacion(doc_id: int, accion: str = Form(...), motivo: str = Form(""), destino: str = Form(""),
+                       volver: str = Form("/colocacion")):
+    """«Está bien» (no se vuelve a avisar por ese motivo) o «Mover» a la carpeta propuesta (o a otra)."""
+    con = _con()
+    d = con.execute("SELECT id, ruta FROM docs WHERE id=?", (doc_id,)).fetchone()
+    if not d:
+        raise HTTPException(404, "No existe")
+    with con:
+        if accion == "bien":
+            con.execute("INSERT OR IGNORE INTO avisos_vistos (doc_id, motivo, visto_en) VALUES (?, ?, ?)",
+                        (doc_id, motivo, int(time.time())))
+        elif accion == "mover":
+            valido = destino_valido(cfg, destino)
+            if not valido:
+                raise HTTPException(400, f"Carpeta no válida: «{destino}»")
+            con.execute("DELETE FROM traslados WHERE doc_id=? AND estado='pedido'", (doc_id,))
+            con.execute("INSERT INTO traslados (doc_id, ruta, destino, pedido_en) VALUES (?, ?, ?, ?)",
+                        (doc_id, d["ruta"], valido, int(time.time())))
+        else:
+            raise HTTPException(400, "Acción desconocida")
+    vuelta = volver if volver.startswith("/") and not volver.startswith("//") else "/colocacion"
+    return RedirectResponse(vuelta, status_code=303)
+
+
+@app.get("/enlaces", response_class=HTMLResponse)
+def enlaces(request: Request, guardado: str = "", error: str = ""):
+    con = _con()
+    canales = [dict(c, enlace=enlaces_mod.enlace_telegram(c["canal"])) for c in con.execute(
+        "SELECT canal, titulo FROM telegram_canales ORDER BY titulo COLLATE NOCASE")]
+    return plantillas.TemplateResponse(request, "enlaces.html", {
+        "secciones": enlaces_mod.por_secciones(con), "canales": canales, "nombres": enlaces_mod.SECCIONES,
+        "grupos": enlaces_mod.GRUPOS, "guardado": guardado, "error": error,
+    })
+
+
+@app.post("/enlaces")
+def nuevo_enlace(seccion: Annotated[str, Form()], nombre: Annotated[str, Form()], url: Annotated[str, Form()],
+                 grupo: Annotated[str, Form()] = "", nota: Annotated[str, Form()] = ""):
+    if seccion not in enlaces_mod.SECCIONES or not nombre.strip() or not enlaces_mod.valida(url):
+        return RedirectResponse("/enlaces?" + urlencode({"error": "Falta el nombre o la dirección no es una web"}),
+                                status_code=303)
+    enlaces_mod.guardar(_con(), [{"seccion": seccion, "grupo": grupo, "nombre": nombre, "url": url, "nota": nota}])
+    return RedirectResponse(f"/enlaces?{urlencode({'guardado': nombre.strip()})}#{seccion}", status_code=303)
+
+
+@app.post("/enlaces/{enlace_id}/quitar")
+def quitar_enlace(enlace_id: int):
+    con = _con()
+    fila = con.execute("SELECT seccion FROM enlaces WHERE id=?", (enlace_id,)).fetchone()
+    with con:
+        con.execute("DELETE FROM enlaces WHERE id=?", (enlace_id,))
+    return RedirectResponse(f"/enlaces#{fila['seccion'] if fila else ''}", status_code=303)
+
+
 @app.get("/portada/{doc_id}.jpg")
 def portada(doc_id: int):
     ruta = ruta_portada(cfg.portadas, doc_id)
@@ -1068,6 +1239,20 @@ def pdf(doc_id: int, nombre: str = ""):
     tipo = TIPOS_FICHERO.get(ruta.suffix.lower(), "application/octet-stream")
     # El PDF se abre en el navegador; un ebook se descarga para leerlo en su aplicación.
     return FileResponse(ruta, media_type=tipo, filename=d["nombre"],
+                        content_disposition_type="inline" if tipo == "application/pdf" else "attachment")
+
+
+@app.get("/oficial-dg")
+def fichero_oficial_dg(r: str):
+    """Un fichero de las carpetas oficiales de Decision Games (reglas en .rtf o .doc, módulos de Vassal)."""
+    if not revistas_dg.es_oficial(r):
+        raise HTTPException(404, "No está")
+    raiz = cfg.raiz.resolve()
+    ruta = (raiz / r).resolve()
+    if raiz not in ruta.parents or not ruta.is_file() or not revistas_dg.es_oficial(ruta.relative_to(raiz).as_posix()):
+        raise HTTPException(404, "No está")
+    tipo = TIPOS_FICHERO.get(ruta.suffix.lower(), "application/octet-stream")
+    return FileResponse(ruta, media_type=tipo, filename=ruta.name,
                         content_disposition_type="inline" if tipo == "application/pdf" else "attachment")
 
 

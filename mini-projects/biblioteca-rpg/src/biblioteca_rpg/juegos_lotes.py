@@ -249,8 +249,9 @@ def verificar_nuevos(con, cfg, nuevos: dict[str, dict], maximo: int, etiqueta: s
         return 0
     print(f"Juegos nuevos: {len(nuevos)}; ya comprobados {len(verificados)}; ahora {len(faltan)}")
     esquema = {"type": "object", "additionalProperties": False,
-               "required": ["existe", "nombre_oficial", "editorial", "tipo_juego"],
+               "required": ["existe", "nombre_oficial", "editorial", "tipo_juego", "suplemento_de"],
                "properties": {"existe": {"type": "boolean"}, "nombre_oficial": {"type": "string"},
+                              "suplemento_de": {"type": "string"},
                               "editorial": {"type": "string"},
                               "tipo_juego": {"type": "string", "enum": ["rol", "wargame", NINGUNO]}}}
     gasto = 0.0
@@ -264,7 +265,8 @@ def verificar_nuevos(con, cfg, nuevos: dict[str, dict], maximo: int, etiqueta: s
                            f"{nuevos[nombre]['editorial'] or '?'})? Busca en la web. existe=true solo si es un juego "
                            f"publicado (también autoeditado o en DriveThruRPG/itch.io) y no un suplemento de otro "
                            f"juego. nombre_oficial: el nombre del juego, sin versión. editorial: solo su nombre, sin aclaraciones. tipo_juego='ninguno' si es "
-                           f"material genérico para cualquier sistema."}],
+                           f"material genérico para cualquier sistema. suplemento_de: si es un suplemento, aventura o material "
+                           f"para otro juego (p. ej. D&D 5e, Pathfinder, Call of Cthulhu), el nombre de ese juego; si no, vacío."}],
                 output_config={"effort": "low", "format": {"type": "json_schema", "schema": esquema}})
         except anthropic.APIError as ex:
             print(f"  {nombre}: error {ex}", file=sys.stderr)
@@ -291,6 +293,8 @@ def verificar_nuevos(con, cfg, nuevos: dict[str, dict], maximo: int, etiqueta: s
 
 # Cómo llama Haiku a veces a juegos que en la biblioteca tienen otro nombre.
 ALIAS_JUEGO = {
+    "Wrath & Glory": "Warhammer 40K Roleplay", "Warhammer 40,000: Wrath & Glory": "Warhammer 40K Roleplay",
+    "Warhammer 40,000 - Wrath & Glory": "Warhammer 40K Roleplay",
     "Dungeons & Dragons": "D&D", "Advanced Dungeons & Dragons": "D&D", "AD&D": "D&D", "5e": "D&D",
     "Dungeons & Dragons 5e": "D&D", "D&D 5e": "D&D", "B/X": "D&D", "Sword & Wizardry": "Swords & Wizardry",
     "Heavy Gear Blitz!": "Heavy Gear", "Heavy Gear Blitz": "Heavy Gear",
@@ -321,6 +325,33 @@ def _corto(nombre: str, comas: bool = False) -> str:
     return re.split(r"\s*[(;,]" if comas else r"\s*[(;]", nombre or "", maxsplit=1)[0].strip()
 
 
+def _juego_base(v: dict, juegos: dict) -> str | None:
+    """De qué juego de la biblioteca es suplemento lo que la web dice que no es un juego propio.
+    El material de D&D que no es de Wizards ni de TSR va a «D&D 3rd Party»."""
+    nombre = (v.get("suplemento_de") or "").strip()
+    if not nombre:
+        return None
+    nombre = ALIAS_JUEGO.get(nombre, nombre)
+    if re.match(r"(?i)(advanced )?d(ungeons)? ?(&|and) ?d(ragons)?\b", nombre):
+        nombre = "D&D"
+    ya = _existente(nombre, juegos)
+    if ya == "D&D" and "D&D 3rd Party" in juegos and not re.search(r"(?i)wizards|tsr", v.get("editorial") or ""):
+        ya = "D&D 3rd Party"
+    return ya
+
+
+def _edicion_parecida(edicion: str, ediciones: list[str]) -> str | None:
+    """«5e (Wizards of the Coast, 2014)» -> «5e (2014)»: la única con la misma primera palabra y año (si lo hay)."""
+    m = re.match(r"\s*([^\s(]+)", edicion or "")
+    if not m:
+        return None
+    primera, anio = m.group(1).lower(), re.search(r"\b(19|20)\d\d\b", edicion)
+    cand = [e for e in ediciones if e.lower().split()[0] == primera]
+    if anio and len(cand) > 1:
+        cand = [e for e in cand if anio.group(0) in e]
+    return cand[0] if len(cand) == 1 else None
+
+
 def destino(d, r: dict, juegos: dict, verificados: dict) -> tuple[str | None, str]:
     """(carpeta nueva o None si se queda, motivo)."""
     if r.get("seguridad") not in ("alta", "media"):  # en la prueba, las «media» también acertaban
@@ -333,6 +364,7 @@ def destino(d, r: dict, juegos: dict, verificados: dict) -> tuple[str | None, st
     if r["juego"].strip() in ALIAS_JUEGO:
         r = {**r, "juego": ALIAS_JUEGO[r["juego"].strip()]}
     oficial = (verificados.get(r["juego"].strip()) or {}).get("nombre_oficial") or ""
+    oficial = ALIAS_JUEGO.get(oficial.strip(), ALIAS_JUEGO.get(oficial.replace(":", " -").strip(), oficial))
     ya = _existente(r["juego"], juegos) or (_existente(oficial, juegos) if oficial else None)
     if ya:
         r = {**r, "en_lista": True, "juego": ya}
@@ -347,23 +379,29 @@ def destino(d, r: dict, juegos: dict, verificados: dict) -> tuple[str | None, st
             tipo = {"Rules": "Core Rules", "Army Books": "Supplements", "Scenarios & Campaigns": "Adventures",
                     "Errata & FAQ": "Misc"}.get(tipo, "Misc")
         if j["ediciones"]:
-            ed = next((e for e in j["ediciones"] if e.lower() == r.get("edicion", "").strip().lower()), None)
+            ed = next((e for e in j["ediciones"] if e.lower() == r.get("edicion", "").strip().lower()), None)                 or _edicion_parecida(r.get("edicion", ""), j["ediciones"])
             if not ed:
                 return f"{j['base']}/{POR_CLASIFICAR}", "juego con ediciones, edición no clara"
             return f"{j['base']}/{ed}/{tipo}", "juego de la lista"
         return f"{j['base']}/{tipo}", "juego de la lista"
     v = verificados.get(r["juego"].strip())
+    de = _juego_base(v, juegos) if v and not v.get("existe") else None
+    if de:
+        carpeta, motivo = destino(d, {**r, "juego": de, "en_lista": True}, juegos, verificados)
+        return carpeta, f"suplemento de {de} (comprobado en la web); {motivo}"
     if not v or not v.get("existe") or v.get("tipo_juego") == NINGUNO:
         return None, "juego nuevo sin comprobar o que no existe"
     nombre = _limpio(_corto(v["nombre_oficial"]) or r["juego"])
+    comprobado = "juego nuevo comprobado en " + {"rpggeek": "RPGGeek", "bgg": "BoardGameGeek"}.get(
+        v.get("fuente") or "", "la web")
     if v["tipo_juego"] == "wargame":
         if tipo not in TIPOS_WAR:
             tipo = {"Core Rules": "Rules", "Adventures": "Scenarios & Campaigns", "Settings": "Background"}.get(tipo, "Misc")
         ed = _limpio(_corto(v.get("editorial") or "", comas=True)) or OTRAS
-        return f"Wargames/{ed}/{nombre}/{tipo}", "juego nuevo comprobado en la web"
+        return f"Wargames/{ed}/{nombre}/{tipo}", comprobado
     if tipo not in TIPOS_ROL:
         tipo = {"Rules": "Core Rules", "Army Books": "Supplements", "Scenarios & Campaigns": "Adventures"}.get(tipo, "Misc")
-    return f"RPG/{nombre}/{tipo}", "juego nuevo comprobado en la web"
+    return f"RPG/{nombre}/{tipo}", comprobado
 
 
 def plan(con, cfg, salida: str) -> None:

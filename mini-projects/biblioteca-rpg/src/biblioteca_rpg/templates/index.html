@@ -111,6 +111,19 @@
       <p class="vacio">{% if en_entrada %}En la biblioteca todavía no hay nada así.{% else %}No hay nada con estos filtros.{% endif %}</p>
     {% endif %}
 
+    {% if por_dentro %}
+      <section class="por-dentro">
+        <h2>Lo nombran por dentro <span class="n">{{ por_dentro|length }}</span></h2>
+        <p class="tenue">No está en el título, pero sí en el texto de sus primeras o últimas páginas.</p>
+        <ul class="lista-simple">
+          {% for d in por_dentro %}
+            <li><a href="/libro/{{ d.id }}">{{ d.titulo }}</a> <span class="tenue ruta">{{ d.carpeta }}</span>
+              <span class="trozo">{{ d.trozo|e|replace('[[', '<mark>')|replace(']]', '</mark>')|safe }}</span></li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+
     {% if res.paginas > 1 %}
       <nav class="paginacion" aria-label="Páginas">
         {% if pagina > 1 %}<a href="{{ url(pagina=pagina - 1) }}">‹ Anterior</a>{% endif %}

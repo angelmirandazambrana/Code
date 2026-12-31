@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% from "_pendientes.html" import pestanas %}
+{% block titulo %}Sin carpeta exacta · Biblioteca{% endblock %}
+{% block contenido %}
+<section class="sin-carpeta">
+  <h1>Por decidir</h1>
+  {{ pestanas('sin_carpeta') }}
+  <p class="tenue">{{ "{:,}".format(total).replace(",", ".") }} libros están en la carpeta «_Por clasificar» de su
+    juego porque no se supo la edición o el tipo de libro. Se encuentran con el buscador y tienen su ficha como los
+    demás; cuando su ficha de RPGGeek o su propio texto dicen la edición o el tipo (una aventura), se pasan solos a
+    la carpeta buena una vez al día.</p>
+  {% if carpetas %}
+    <div class="envoltorio-tabla">
+      <table class="tabla">
+        <thead><tr><th>Carpeta</th><th class="num">Libros</th></tr></thead>
+        <tbody>
+          {% for c in carpetas %}
+            <tr><td class="nombre"><a href="{{ url_carpeta(c.carpeta) }}">{{ c.carpeta }}</a></td><td class="num">{{ c.n }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="vacio">No hay nada en carpetas «_Por clasificar».</p>
+  {% endif %}
+</section>
+{% endblock %}

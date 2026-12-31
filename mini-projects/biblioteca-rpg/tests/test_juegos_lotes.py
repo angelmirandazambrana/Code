@@ -78,3 +78,31 @@ def test_editorial_y_nombre_sin_aclaraciones():
     assert destino(None, r(juego="Hardwar", en_lista=False, tipo="Rules"), JUEGOS, v)[0] == \
         "Wargames/Strato Minis Studio/Hardwar/Rules"
     assert destino(None, r(juego="Cosa", en_lista=False, tipo="Rules"), JUEGOS, v)[0] == "Wargames/LPS/Cosa/Rules"
+
+
+def test_suplemento_de_un_juego_que_tenemos():
+    juegos = {**JUEGOS,
+              "D&D": {"base": "RPG/D&D", "ediciones": ["5e (Wizards of the Coast, 2014)", "5e (Wizards of the Coast, 2024)"]},
+              "D&D 3rd Party": {"base": "RPG/D&D 3rd Party", "ediciones": ["3e-3.5e", "5e (2014)"]}}
+    v = {"Erevan's Guide": {"existe": False, "suplemento_de": "Dungeons & Dragons 5th Edition", "editorial": "Rexx",
+                            "nombre_oficial": "", "tipo_juego": "rol"},
+         "Oficial": {"existe": False, "suplemento_de": "D&D", "editorial": "Wizards of the Coast",
+                     "nombre_oficial": "", "tipo_juego": "rol"},
+         "Deep": {"existe": False, "suplemento_de": "Cairn", "editorial": "", "nombre_oficial": "", "tipo_juego": "rol"},
+         "Raro": {"existe": False, "suplemento_de": "Juego Que No Tenemos", "editorial": "", "nombre_oficial": "",
+                  "tipo_juego": "rol"}}
+    carpeta, motivo = destino(None, r(juego="Erevan's Guide", en_lista=False, edicion="5e (Wizards of the Coast, 2014)",
+                                      tipo="Supplements"), juegos, v)
+    assert carpeta == "RPG/D&D 3rd Party/5e (2014)/Supplements" and motivo.startswith("suplemento de D&D 3rd Party")
+    assert destino(None, r(juego="Oficial", en_lista=False, edicion="5e (2024)"), juegos, v)[0] == \
+        "RPG/D&D/5e (Wizards of the Coast, 2024)/Adventures"
+    assert destino(None, r(juego="Deep", en_lista=False), juegos, v)[0] == "RPG/Cairn/Adventures"
+    assert destino(None, r(juego="Raro", en_lista=False), juegos, v)[0] is None
+
+
+def test_nombre_oficial_con_alias():
+    juegos = {**JUEGOS, "Warhammer 40K Roleplay": {"base": "RPG/Warhammer 40K Roleplay", "ediciones": []}}
+    v = {"W&G 2e": {"existe": True, "nombre_oficial": "Warhammer 40,000: Wrath & Glory", "editorial": "Cubicle 7",
+                    "tipo_juego": "rol"}}
+    assert destino(None, r(juego="W&G 2e", en_lista=False, tipo="Supplements"), juegos, v)[0] == \
+        "RPG/Warhammer 40K Roleplay/Supplements"

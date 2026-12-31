@@ -65,6 +65,8 @@
       <div class="acciones">
         <button class="boton principal" type="submit" name="accion" value="mover">Mover y siguiente</button>
         <button class="boton" type="submit" name="accion" value="descartar" formnovalidate>Descartar</button>
+        <button class="boton peligro" type="submit" name="accion" value="eliminar" formnovalidate
+                title="Borrar el fichero del disco y no volver a bajarlo" onclick="return confirm('Se borrará del disco para siempre y no se volverá a descargar. ¿Eliminar?')">Eliminar</button>
       </div>
     </form>
   </aside>

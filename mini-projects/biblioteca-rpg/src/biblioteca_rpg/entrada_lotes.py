@@ -3,6 +3,7 @@
     python -m biblioteca_rpg.entrada_lotes enviar [--maximo N]   # manda los pendientes sin leer
     python -m biblioteca_rpg.entrada_lotes estado
     python -m biblioteca_rpg.entrada_lotes recoger                # guarda, comprueba juegos nuevos y coloca
+    python -m biblioteca_rpg.entrada_lotes geek [--maximo N]      # juegos nuevos: ¿están en RPGGeek/BGG?
     python -m biblioteca_rpg.entrada_lotes colocar [--ensayo]     # vuelve a decidir con lo ya leído
 
 El clasificador busca parecidos con lo que ya hay; lo que no se parece a nada (juegos que no tenemos,
@@ -11,7 +12,10 @@ de Telegram, y dice el juego, la edición y el tipo, de la lista de juegos de la
 en la oleada E). Se coloca solo:
 - lo que tiene claro (seguridad alta) de un juego que ya está, o de uno nuevo que existe de verdad
   (se comprueba con una búsqueda web, con un máximo diario);
-- lo de seguridad media si el clasificador también apuntaba a ese juego.
+- lo de seguridad media si el clasificador también apuntaba a ese juego; si no, a «_Por clasificar» de su
+  juego (del juego no hay duda; del tipo o la edición, sí);
+- lo de seguridad media de un juego nuevo que existe: se busca gratis en RPGGeek (rol) o BoardGameGeek
+  (wargames) y, si no está, en la web.
 Lo demás sigue esperando, con la carpeta de Haiku como primera opción y agrupado por ella.
 
 El clasificador lo hace solo (`automatico`): manda los lotes a la hora ENTRADA_LOTES_HORA (las 3 por
@@ -22,6 +26,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import sys
 import time
 from collections import Counter
@@ -56,6 +61,7 @@ MIRAR_CADA = 900           # segundos entre miradas al estado de los lotes
 NOTA = "colocado por Haiku"
 EBOOKS = {".epub", ".mobi", ".azw", ".azw3"}
 NOVELAS_SUELTAS = "RPG/_Novelas"   # novelas que no son de ningún juego
+GEEK_MIRADOS = "juegos_mirados_geek.json"  # ya buscados en RPGGeek/BGG (estén o no)
 
 
 def es_ebook(nombre: str) -> bool:
@@ -127,6 +133,8 @@ def _peticion(con, cfg, f, lista: str) -> dict:
         lineas.append(f"Título interno del PDF: {f['pdf_titulo']}")
     if f["editorial"]:
         lineas.append(f"Editorial según el PDF: {f['editorial']}")
+    from . import dtrpg
+    lineas += dtrpg.pista(con, ruta)
     canal = canal_telegram(con, f["nombre"])
     if canal:
         lineas.append(f"Canal de Telegram: {canal}")
@@ -261,6 +269,11 @@ def decidir(r: dict, alternativas: list, juegos: dict, verificados: dict) -> tup
         base = juegos[juego]["base"]
         if any(c == base or c.startswith(base + "/") for c, _ in alternativas):
             return carpeta, True, f"{motivo}; el clasificador también lo veía de {juego}"
+        # Del juego no hay duda, del tipo o la edición sí: a «_Por clasificar» de su juego, no a esperar.
+        if not base.startswith("Wargames/"):
+            return f"{base}/{POR_CLASIFICAR}", True, f"{motivo}; tipo o edición sin confirmar"
+    if seguridad == "media" and motivo.startswith(("juego nuevo comprobado", "suplemento de")):
+        return carpeta, True, motivo  # el juego existe, o es de uno que tenemos (lo dice RPGGeek, BGG o la web)
     return carpeta, False, f"{motivo} (seguridad {seguridad})"
 
 
@@ -284,7 +297,7 @@ def _nuevos_de(filas, juegos: dict) -> dict[str, dict]:
     for f in filas:
         r = json.loads(f["llm"])["respuesta"]
         nombre = r.get("juego", "").strip()
-        if (not nombre or r.get("tipo_juego") == NINGUNO or r.get("seguridad") != "alta"
+        if (not nombre or r.get("tipo_juego") == NINGUNO or r.get("seguridad") not in ("alta", "media")
                 or nombre in ALIAS_JUEGO or _existente(nombre, juegos)):
             continue
         n = nuevos.setdefault(nombre, {"tipo_juego": r["tipo_juego"], "editorial": r.get("editorial", ""), "n": 0})
@@ -295,6 +308,67 @@ def _nuevos_de(filas, juegos: dict) -> dict[str, dict]:
 def _leidos(con):
     return [f for f in con.execute("SELECT * FROM entrada WHERE estado='pendiente' AND destino IS NULL "
                                    "AND llm LIKE '%\"origen\": \"lote\"%' ORDER BY id")]
+
+
+GEEK_POR_PASADA = 40   # juegos por pasada del clasificador (2,5 s por consulta a BGG)
+
+
+def _nombre_geek(buscado: str, encontrado: str) -> str | None:
+    """El nombre de RPGGeek/BGG si es el mismo juego («The Mecha Hack» por «Mecha Hack», «Glory is Fleeting:
+    Wargames Rules…» por «Glory is Fleeting»); el de Haiku si en RPGGeek está en mayúsculas («GIRL FRAME»)."""
+    from .referencias import norm
+    corto = re.split(r"\s*[:(]", encontrado, maxsplit=1)[0].strip()
+    for candidato in (encontrado, corto):
+        if norm(candidato) == norm(buscado):
+            return buscado if candidato.isupper() else candidato
+    return None
+
+
+def comprobar_en_geek(con, cfg, maximo: int = GEEK_POR_PASADA, cliente=None) -> int:
+    """Los juegos nuevos de la Entrada (seguridad alta o media) se buscan en RPGGeek (líneas de rol) o en
+    BoardGameGeek (wargames): si está con ese nombre, existe. Gratis; lo que no se encuentra se queda para
+    la búsqueda web. Devuelve cuántos se confirman."""
+    from . import geek
+    if cliente is None:
+        if not os.environ.get("BGG_TOKEN"):
+            return 0
+        cliente = geek.Cliente(con)
+    _, juegos = catalogo_juegos(con)
+    verificados = _leer(cfg, VERIFICADOS, {})
+    mirados = _leer(cfg, GEEK_MIRADOS, [])
+    faltan: dict[str, str] = {}
+    for f in _leidos(con):
+        r = json.loads(f["llm"])["respuesta"]
+        nombre = ALIAS_JUEGO.get(r.get("juego", "").strip(), r.get("juego", "").strip())
+        if (nombre and r.get("seguridad") in ("alta", "media") and r.get("tipo_juego") in ("rol", "wargame")
+                and nombre not in verificados and nombre not in mirados and not _existente(nombre, juegos)):
+            faltan.setdefault(nombre, r["tipo_juego"])
+    si = fallos = 0
+    for nombre, tipo_juego in list(faltan.items())[:maximo]:
+        try:
+            res = cliente.buscar(nombre, "rpg" if tipo_juego == "rol" else "boardgame")
+            fallos = 0
+        except geek.SinToken:
+            break
+        except Exception as ex:  # BGG falla a ratos: se sigue; si falla seguido, otra vez será
+            print(f"  RPGGeek: {nombre}: {ex}", file=sys.stderr)
+            fallos += 1
+            if fallos >= 3:
+                break
+            continue
+        mirados.append(nombre)
+        oficial = next((n for n in (_nombre_geek(nombre, x["nombre"]) for x in res) if n), None)
+        if oficial:
+            editorial = next((json.loads(f["llm"])["respuesta"].get("editorial", "") for f in _leidos(con)
+                              if json.loads(f["llm"])["respuesta"].get("juego", "").strip() == nombre), "")
+            verificados[nombre] = {"existe": True, "nombre_oficial": oficial, "editorial": editorial,
+                                   "tipo_juego": tipo_juego, "fuente": "rpggeek" if tipo_juego == "rol" else "bgg"}
+            si += 1
+    _guardar(cfg, VERIFICADOS, verificados)
+    _guardar(cfg, GEEK_MIRADOS, mirados)
+    if faltan:
+        print(f"Entrada: {min(len(faltan), maximo)} juegos nuevos buscados en RPGGeek/BGG, {si} existen", flush=True)
+    return si
 
 
 def comprobar_nuevos(con, cfg, maximo: int | None = None) -> int:
@@ -361,8 +435,11 @@ def automatico(con, cfg) -> None:
     estado = _estado(cfg)
     try:
         if any(not lote["recogido"] for lote in estado["lotes"]) and recoger(con, cfg):
+            comprobar_en_geek(con, cfg)
             comprobar_nuevos(con, cfg)
             colocar(con, cfg)
+        elif _leidos(con) and comprobar_en_geek(con, cfg):
+            colocar(con, cfg)  # juegos nuevos que RPGGeek/BGG acaba de confirmar
         elif (estado.get("busquedas", {}).get(time.strftime("%Y-%m-%d"), 0) < BUSQUEDAS_DIA and _leidos(con)
               and comprobar_nuevos(con, cfg)):
             colocar(con, cfg)  # los juegos nuevos que no cupieron ayer en el máximo de búsquedas
@@ -378,7 +455,7 @@ def automatico(con, cfg) -> None:
 
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("orden", choices=["enviar", "estado", "recoger", "comprobar", "colocar"])
+    ap.add_argument("orden", choices=["enviar", "estado", "recoger", "comprobar", "geek", "colocar"])
     ap.add_argument("--maximo", type=int)
     ap.add_argument("--ensayo", action="store_true")
     args = ap.parse_args(argv)
@@ -394,6 +471,8 @@ def main(argv=None) -> None:
         colocar(con, cfg)
     elif args.orden == "comprobar":
         comprobar_nuevos(con, cfg, args.maximo)
+    elif args.orden == "geek":
+        comprobar_en_geek(con, cfg, args.maximo or 1000)
     else:
         colocar(con, cfg, args.ensayo)
     sys.exit(0)

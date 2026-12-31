@@ -342,3 +342,131 @@ def test_destino_con_las_mayusculas_de_la_carpeta_que_ya_existe(tmp_path):
     cfg = SimpleNamespace(raiz=tmp_path, areas=["RPG"])
     assert destino_valido(cfg, "rpg/_GM books") == "RPG/_GM Books"
     assert destino_valido(cfg, "RPG/_gm books/advice/Nueva") == "RPG/_GM Books/Advice/Nueva"
+
+
+def test_enlaces(cliente):
+    from biblioteca_rpg import config, db
+    from biblioteca_rpg import enlaces as E
+    con = db.conectar(config.cargar().db)
+    assert E.guardar(con, [
+        {"seccion": "datos", "grupo": "Rol", "nombre": "Wayne's Books", "url": "http://www.waynesbooks.com/",
+         "nota": "Catálogo de rol clásico"},
+        {"seccion": "descargas", "nombre": "Un archivo", "url": "https://archivo.example/"},
+        {"seccion": "inventada", "nombre": "No vale", "url": "https://x.example/"},
+        {"seccion": "datos", "nombre": "Sin web", "url": "javascript:alert(1)"},
+    ]) == 2
+    with con:
+        con.execute("INSERT INTO telegram_canales (canal, titulo) VALUES ('-1001234567890', 'Canal de rol')")
+    con.close()
+    r = cliente.get("/enlaces")
+    assert r.status_code == 200
+    assert "Wayne&#39;s Books" in r.text and "Catálogo de rol clásico" in r.text and "Archivos y descargas" in r.text
+    assert "https://t.me/c/1234567890" in r.text and "Canal de rol" in r.text
+    assert "No vale" not in r.text and "Sin web" not in r.text
+    # Añadir, cambiar (misma URL) y quitar
+    r = cliente.post("/enlaces", data={"seccion": "noticias", "nombre": "EN World", "url": "https://www.enworld.org/"})
+    assert r.status_code == 200 and "EN World" in r.text
+    cliente.post("/enlaces", data={"seccion": "noticias", "nombre": "EN World News", "url": "https://www.enworld.org/"})
+    con = db.conectar(config.cargar().db)
+    filas = con.execute("SELECT id, nombre FROM enlaces WHERE url='https://www.enworld.org/'").fetchall()
+    assert [f["nombre"] for f in filas] == ["EN World News"]
+    assert "no es una web" in cliente.post("/enlaces", data={"seccion": "datos", "nombre": "x", "url": "ftp://x"}).text
+    cliente.post(f"/enlaces/{filas[0]['id']}/quitar")
+    assert con.execute("SELECT COUNT(*) FROM enlaces").fetchone()[0] == 2
+
+
+def test_enlace_telegram():
+    from biblioteca_rpg.enlaces import enlace_telegram
+    assert enlace_telegram("-1001234567890") == "https://t.me/c/1234567890"
+    assert enlace_telegram("@canalrol") == "https://t.me/canalrol"
+    assert enlace_telegram("12345") is None
+
+
+def test_por_decidir(cliente):
+    r = cliente.get("/por-decidir", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/entrada"
+    r = cliente.get("/entrada")
+    assert "Fichas de RPGGeek" in r.text and "Sin carpeta exacta" in r.text and 'href="/por-decidir"' in r.text
+    assert "Fichas de RPGGeek" in cliente.get("/revisar").text
+    r = cliente.get("/sin-carpeta")
+    assert r.status_code == 200 and "No hay nada en carpetas" in r.text
+
+
+def test_eliminar_en_la_entrada(cliente):
+    from biblioteca_rpg import config, db
+    con = db.conectar(config.cargar().db)
+    with con:
+        for i in (1, 2, 3):
+            con.execute("INSERT INTO entrada (id, nombre, ruta_actual, estado) VALUES (?, ?, ?, 'pendiente')",
+                        (i, f"f{i}.zip", f"_Inbox/f{i}.zip"))
+    cliente.post("/entrada/1", data={"accion": "eliminar"})
+    cliente.post("/entrada/lote", data={"accion": "eliminar", "ids": ["2"], "destino": ""})
+    estados = dict(con.execute("SELECT id, estado FROM entrada").fetchall())
+    assert estados == {1: "eliminar", 2: "eliminar", 3: "pendiente"}
+
+
+def test_bien_colocado(cliente):
+    """Un libro de 5e en la carpeta de 3e: se avisa, «Mover» lo pide al clasificador, que lo mueve."""
+    from biblioteca_rpg import config, db, entrada
+    cfg = config.cargar()
+    raiz = cfg.raiz
+    for rel in ["RPG/D&D/3e (Wizards of the Coast, 2000)/Adventures/Aventura.pdf",
+                "RPG/D&D/5e (Wizards of the Coast, 2014)/Core Rules/PHB.pdf",
+                "RPG/D&D/3e (Wizards of the Coast, 2000)/Core Rules/PHB3.pdf"]:
+        (raiz / rel).parent.mkdir(parents=True, exist_ok=True)
+        (raiz / rel).write_bytes(b"%PDF-1.4 falso")
+    con = db.conectar(cfg.db)
+    from biblioteca_rpg import indexador
+    indexador.sincronizar(con, cfg, cfg.areas)
+    doc = con.execute("SELECT id FROM docs WHERE nombre='Aventura.pdf'").fetchone()[0]
+    with con:
+        con.execute("UPDATE docs SET compat='D&D 5e' WHERE id=?", (doc,))
+    r = cliente.get("/colocacion")
+    assert r.status_code == 200 and "Otra edición" in r.text and "Aventura" in r.text
+    assert 'value="RPG/D&amp;D/5e (Wizards of the Coast, 2014)/Adventures"' in r.text
+    cliente.post(f"/colocacion/{doc}", data={"accion": "mover", "motivo": "edicion",
+                                              "destino": "RPG/D&D/5e (Wizards of the Coast, 2014)/Adventures"})
+    assert "Aventura" not in cliente.get("/colocacion").text  # ya pedido
+    entrada.ejecutar_traslados(con, cfg, entrada.Registro(cfg))
+    assert (raiz / "RPG/D&D/5e (Wizards of the Coast, 2014)/Adventures/Aventura.pdf").is_file()
+    assert con.execute("SELECT ruta FROM docs WHERE id=?", (doc,)).fetchone()[0].startswith("RPG/D&D/5e")
+    # «Está bien»: no se vuelve a avisar.
+    otro = con.execute("SELECT id FROM docs WHERE nombre='PHB3.pdf'").fetchone()[0]
+    with con:
+        con.execute("UPDATE docs SET licencia='DMs Guild', actualizado_en=actualizado_en+1 WHERE id=?", (otro,))
+    assert "PHB3" in cliente.get("/colocacion").text
+    cliente.post(f"/colocacion/{otro}", data={"accion": "bien", "motivo": "licencia"})
+    assert "PHB3" not in cliente.get("/colocacion").text
+
+
+def test_carpeta_nueva_de_la_entrada_se_ofrece_enseguida(cliente):
+    """Una carpeta creada al decidir un documento sale para el siguiente, aunque aún no esté catalogada."""
+    import os
+    from pathlib import Path
+
+    from biblioteca_rpg import config, db
+    raiz = Path(os.environ["BIBLIOTECA_RAIZ"])
+    (raiz / "_Inbox").mkdir(exist_ok=True)
+    (raiz / "_Inbox" / "a.pdf").write_bytes(b"%PDF-1.4")
+    (raiz / "_Inbox" / "b.pdf").write_bytes(b"%PDF-1.4")
+    con = db.conectar(config.cargar().db)
+    with con:
+        con.execute("INSERT INTO entrada (id, nombre, ruta_actual, es_carpeta, estado) VALUES "
+                    "(81, 'a.pdf', '_Inbox/a.pdf', 0, 'pendiente'), (82, 'b.pdf', '_Inbox/b.pdf', 0, 'pendiente')")
+    assert cliente.get("/api/carpetas", params={"q": "zorblax"}).json() == []
+    r = cliente.post("/entrada/81", data={"accion": "mover", "destino_otra": "RPG/Zorblax/Core"},
+                     follow_redirects=False)
+    assert r.status_code == 303
+    assert sorted(c["carpeta"] for c in cliente.get("/api/carpetas", params={"q": "zorblax"}).json()) == [
+        "RPG/Zorblax", "RPG/Zorblax/Core"]
+    r = cliente.get("/api/subcarpetas", params={"ruta": "RPG/Zorblax/"}).json()
+    assert [c["carpeta"] for c in r["carpetas"]] == ["RPG/Zorblax/Core"]
+
+
+def test_destino_ya_movido_que_ya_no_existe_no_se_ofrece(cliente):
+    from biblioteca_rpg import config, db
+    con = db.conectar(config.cargar().db)
+    with con:
+        con.execute("INSERT INTO entrada (id, nombre, ruta_actual, es_carpeta, estado, destino) VALUES "
+                    "(91, 'c.pdf', 'Wargames/Quuxco/c.pdf', 0, 'movido', 'Wargames/Quuxco')")
+    assert cliente.get("/api/carpetas", params={"q": "quuxco"}).json() == []

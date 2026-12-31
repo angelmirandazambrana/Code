@@ -1,6 +1,7 @@
-"""Listas de productos de wikis (Traveller Wiki, Wikipedia): año, mes, editorial y código de los libros viejos.
+"""Listas de productos (Traveller Wiki, Wikipedia, Wayne's Books): año, mes, editorial, código e ISBN de los
+libros viejos.
 
-    python -m biblioteca_rpg.referencias bajar [--solo traveller|wikipedia]   # despacio: unos minutos
+    python -m biblioteca_rpg.referencias bajar [--solo traveller|wikipedia|wayne]   # despacio: unos minutos
     python -m biblioteca_rpg.referencias cruzar [--ensayo]                    # con el catálogo; luego aplica
 
 Cada lista vale para unas carpetas de la biblioteca (las de su juego). Un documento de esas carpetas se
@@ -19,6 +20,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from html import unescape
 from html.parser import HTMLParser
 
 from . import config as config_mod
@@ -57,6 +59,59 @@ WIKIPEDIA = [
 ]
 TRAVELLER = ("RPG/Traveller/", "Magazines/Traveller/", "Magazines/The Journal of the Travellers' Aid Society/",
              "RPG/2300 AD/")
+
+# Wayne's Books (waynesbooks.com): una página por juego o editorial, casi todo de los 70 a los 2000.
+# Página -> carpetas donde buscar sus libros. Las que no están aquí se emparejan con la carpeta RPG/<nombre>
+# que se llame como el enlace de la portada o la página («CallofCthulhu» -> «Call of Cthulhu»).
+WAYNE_URL = "http://www.waynesbooks.com/"
+_DND_WB = ("RPG/D&D/",)
+WAYNE = {
+    **{p: _DND_WB for p in ("add", "DungeonsDragons", "AlQadim", "Birthright", "DarkSun", "ForgottenRealms",
+                            "Greyhawk", "Lankhmar", "MonstrousArcana", "Mystara", "KaraTur", "Planescape",
+                            "Ravenloft", "Spelljammer", "CreatureCrucible", "Gazetteer", "HollowWorld")},
+    "Dragonlance": _DND_WB + ("RPG/Dragonlance - Fifth Age/",),
+    "JamesBond": ("RPG/James Bond 007/",),
+    "gearkrieg": ("RPG/Gear Krieg/",),
+    "GURPSWorldWarII": ("RPG/GURPS/",),
+    "GURPSHistorical": ("RPG/GURPS/",),
+    "Conan": ("RPG/Conan RPGs/",),
+    "AmberDiceless": ("RPG/Amber/",),
+    "ElricStormbringer": ("RPG/Stormbringer/",),
+    "GameOfThrones": ("RPG/A Song of Ice and Fire/",),
+    "Harn": ("RPG/HarnWorld/", "Magazines/Harnlore (Harn)/"),
+    "Jorune": ("RPG/Sky Realms of Jorune/",),
+    "MiddleEarthRolePlaying": ("RPG/Middle-earth/",),
+    "MythusDangerousJourneys": ("RPG/Dangerous Journeys/",),
+    "Tekumel": ("RPG/Empire of the Petal Throne/",),
+    "Palladium": ("RPG/Palladium/", "RPG/Palladium Fantasy/"),
+    "Weaponbooks": ("RPG/Palladium/", "RPG/Palladium Fantasy/"),
+    "Traveller": TRAVELLER,
+    "Travellerthenewera": TRAVELLER,
+    "SpaceMaster": ("RPG/Spacemaster/",),
+    "SpaceOperaOtherSuns": ("RPG/Space Opera/", "RPG/Other Suns/"),
+    "MarvelSuperHeroes": ("RPG/Marvel/",),
+    "DCHeroes": ("RPG/DC/",),
+    "DCUniverse": ("RPG/DC/",),
+    "Battletech": ("RPG/Mechwarrior/",),
+    "tritac": ("RPG/Fringeworthy/",),
+    "FantasyGamesUnlimitedFGU": ("RPG/Fantasy Games Unlimited/", "RPG/Daredevils/"),
+    "StarFrontiers": ("RPG/Star Frontiers/",),
+    "AvalonHill": ("RPG/RuneQuest/", "RPG/Powers & Perils/", "RPG/Lords of Creation/"),
+    "GamesWorkshop": ("RPG/Warhammer Fantasy Roleplay/", "RPG/Warhammer 40K Roleplay/"),
+    "Warhammer": ("RPG/Warhammer Fantasy Roleplay/", "RPG/Warhammer 40K Roleplay/"),
+    "GameDesignersWorkshopGDW": ("RPG/Traveller/", "RPG/Twilight 2000/", "RPG/2300 AD/", "RPG/Dark Conspiracy/",
+                                 "RPG/Space 1889/"),
+    "TSR": _DND_WB + ("RPG/Top Secret/", "RPG/Gamma World/", "RPG/Boot Hill/", "RPG/Star Frontiers/",
+                      "RPG/Gangbusters/"),
+}
+# Páginas que no son de productos, o de varios juegos sin carpeta propia.
+WAYNE_FUERA = {"index", "WhatsNew", "Contactwaynesbookscom", "MilitaryRoleplayingStockpile", "Bard", "HighFantasy",
+               "CAMPAIGNBUILDING", "EverydayLife", "SuperHeroRPGs", "BoardgamesWargamesOther", "Supremacy", "SPI"}
+# Abreviaturas de editorial delante del código («CHAO 2324», «GDW 0201»).
+WAYNE_EDITORIAL = {"CHAO": "Chaosium", "GDW": "GDW", "TSR": "TSR", "GW": "Games Workshop", "FASA": "FASA",
+                   "ICE": "Iron Crown Enterprises", "SJG": "Steve Jackson Games", "WEG": "West End Games",
+                   "WW": "White Wolf", "JG": "Judges Guild", "FGU": "Fantasy Games Unlimited", "PAL": "Palladium Books",
+                   "AH": "Avalon Hill", "MAY": "Mayfair Games", "R TAL": "R. Talsorian Games", "PIN": "Pinnacle"}
 
 
 # --- Texto ----------------------------------------------------------------------------
@@ -333,6 +388,118 @@ def bajar_traveller(con) -> int:
     return len(filas)
 
 
+def _texto_html(s: str) -> str:
+    s = re.sub(r"(?is)<(script|style).*?</\1>", " ", s or "")
+    s = re.sub(r"(?i)<br\s*/?>|<p[^>]*>", "\n", s)
+    return unescape(re.sub(r"<[^>]+>", " ", s))
+
+
+def _editorial_y_codigo(trozo: str) -> tuple[str | None, str | None]:
+    """«CHAO 2324» -> (Chaosium, CHAO2324); «Games Workshop 010247 / CHAO 2317-H» -> (Games Workshop, CHAO2317H)."""
+    editorial, codigo = None, None
+    for parte in trozo.split("/"):
+        m = re.match(r"\s*([A-Za-z][A-Za-z&.' ]*?)\s+([0-9][0-9A-Za-z-]*)\s*$", parte)
+        if not m:
+            continue
+        nombre, num = m.group(1).strip(), m.group(2)
+        ed = WAYNE_EDITORIAL.get(nombre.upper()) or (nombre if len(nombre) > 4 and " " in nombre or
+                                                       nombre in WAYNE_EDITORIAL.values() else None)
+        editorial = editorial or ed
+        codigo = codigo or codigo_norm(nombre + num)
+    return editorial, codigo
+
+
+# La línea de datos: «1983 ... 64 pages ... CHAO 2304 ... ISBN 0933635060», «1978, 1980 ... JG 71»,
+# «1974 - 1978», a veces detrás de la descripción entre comillas.
+_ANIO = r"(?:19[5-9]\d|20[0-4]\d)"
+RE_LINEA_WAYNE = re.compile(rf'(?:^|["”)\].]\s)\s*({_ANIO})(?:\s*[-,–]\s*{_ANIO})*\s*(?:\(\?\))?\s*'
+                            r"(?:\.\.\.(.*)|Check Wayne|$)")
+
+
+def productos_wayne(html_pagina: str, pagina: str) -> list[dict]:
+    """Productos de una página de Wayne's Books: cada uno entre dos líneas divisorias, con el título en
+    negrita grande y una línea «1983 ... 64 pages ... CHAO 2304 ... ISBN 0933635060»."""
+    res = []
+    for bloque in re.split(r"(?i)<img[^>]+images/lines/[^>]*>", html_pagina):
+        m = re.search(r'(?is)size="?4"?[^>]*>\s*<b>(.*?)</b>', bloque)
+        titulo = " ".join(_texto_html(m.group(1)).split()) if m else ""
+        titulo = re.sub(r"\s*\[[^\]]*\]|\s*\((?:19|20)\d\d\)", "", titulo).strip()  # «[BOX SET]», «(1977)»
+        if not titulo:
+            continue
+        resto = _texto_html(bloque[m.end():])
+        datos = next((d for d in map(RE_LINEA_WAYNE.search, resto.splitlines()) if d), None)
+        if datos:
+            anio, trozos = int(datos.group(1)), (datos.group(2) or "").split("...")
+        else:  # «(1991) "Alien Hunger is a Jumpstart kit…"»
+            d = re.match(r"\s*\((19[5-9]\d|20[0-4]\d)\)", resto)
+            if not d:
+                continue
+            anio, trozos = int(d.group(1)), []
+        trozos = [" ".join(re.split(r"Check Wayne|Buy at|\. ", t)[0].split()) for t in trozos]
+        editorial = codigo = isbn = None
+        for t in trozos:
+            if re.match(r"(?i)isbn", t):
+                n = re.search(r"\d[\dXx-]{8,16}", t)  # el primero de «ISBN 0394521986 / 0935696296»
+                isbn = isbn or (isbn13(n.group(0)) if n else None)
+            elif re.search(r"\d", t) and not re.search(r"(?i)\bpages?\b", t):
+                ed, cod = _editorial_y_codigo(t)
+                editorial, codigo = editorial or ed, codigo or cod
+        res.append({"titulo": titulo, "anio": anio, "mes": None, "editorial": editorial, "codigo": codigo,
+                    "modulo": None, "isbn": isbn, "autores": None, "seccion": pagina})
+    return res
+
+
+def _camel(s: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", s)
+
+
+def paginas_wayne(html_portada: str, raiz) -> list[tuple[str, tuple]]:
+    """(página, carpetas que existen) de cada juego de la portada de Wayne's Books."""
+    carpetas = {}
+    for base in ("RPG", "Magazines"):
+        d = raiz / base
+        if d.is_dir():
+            for c in d.iterdir():
+                if c.is_dir():
+                    carpetas.setdefault(norm(c.name), []).append(f"{base}/{c.name}/")
+    vistas: dict[str, str] = {}
+    for href, texto in re.findall(r'(?is)href="([A-Za-z0-9]+)\.html[^"]*"[^>]*>(.*?)</a>', html_portada):
+        vistas.setdefault(href, " ".join(_texto_html(texto).split()))
+    res = []
+    for pagina, texto in vistas.items():
+        if pagina in WAYNE_FUERA:
+            continue
+        if pagina in WAYNE:
+            sitios = tuple(c for c in WAYNE[pagina] if (raiz / c).is_dir())
+        else:
+            sitios = tuple(dict.fromkeys(c for k in (norm(texto), norm(_camel(pagina))) for c in carpetas.get(k, [])))
+        if sitios:
+            res.append((pagina, sitios))
+    return res
+
+
+def _get_html(url: str) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": AGENTE})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read().decode("latin-1")
+
+
+def bajar_wayne(con, raiz) -> int:
+    total = 0
+    for pagina, carpetas in paginas_wayne(_get_html(WAYNE_URL), raiz):
+        url = f"{WAYNE_URL}{pagina}.html"
+        try:
+            filas = productos_wayne(_get_html(url), pagina)
+        except (urllib.error.URLError, TimeoutError, OSError) as ex:
+            print(f"  {pagina}: {type(ex).__name__}: {ex}", file=sys.stderr, flush=True)
+            continue
+        _guardar(con, "wayne", f"Wayne's Books: {pagina}", carpetas, url, filas)
+        print(f"  {pagina}: {len(filas)} productos -> {', '.join(carpetas)}", flush=True)
+        total += len(filas)
+        time.sleep(5)
+    return total
+
+
 def _guardar(con, fuente, pagina, carpetas, url, filas) -> None:
     with con:
         con.execute("DELETE FROM referencias WHERE pagina = ?", (pagina,))
@@ -399,9 +566,12 @@ def emparejar(doc: dict, indice: "Indice | list[dict]") -> tuple[dict, float, st
     if not isinstance(indice, Indice):
         indice = Indice(indice)
     isbn = isbn13(doc.get("isbn") or "")
-    if isbn and isbn in indice.por_isbn:
-        return indice.por_isbn[isbn], 1.0, "isbn"
     tit = titulo_doc(doc["nombre"])
+    # El ISBN sale del texto del PDF, que a veces trae el de otro libro (anuncios, «del mismo autor»):
+    # basta con que el título no sea otra cosa.
+    if isbn and isbn in indice.por_isbn and (
+            len(tit) < 4 or _parecido(indice.por_isbn[isbn], tit, numeros=False) >= UMBRAL_CON_CODIGO):
+        return indice.por_isbn[isbn], 1.0, "isbn"
     if len(tit) < 4:
         return None
     codigo = (doc.get("codigo") or doc.get("ext_codigo") or "").upper()
@@ -432,29 +602,35 @@ def emparejar(doc: dict, indice: "Indice | list[dict]") -> tuple[dict, float, st
 
 def cruzar(con, ensayo: bool = False) -> dict:
     refs_por_carpeta: dict[str, list[dict]] = {}
-    for f in con.execute("SELECT * FROM referencias"):
+    for f in con.execute("SELECT * FROM referencias ORDER BY id"):
         r = dict(f)
         r["_var"] = variantes(r["titulo"])
         for c in json.loads(r["carpetas"]):
             refs_por_carpeta.setdefault(c, []).append(r)
     indices = {c: Indice(refs) for c, refs in refs_por_carpeta.items()}
     cuenta = {"isbn": 0, "codigo": 0, "titulo": 0, "docs": 0}
-    nuevos = []
+    # Un libro puede estar en las carpetas de varias listas (D&D: Wikipedia y Wayne's Books): se queda la
+    # pareja más segura y, si empatan, la de la lista que se bajó antes.
+    mejor: dict[int, tuple] = {}
     ahora = int(time.time())
     for carpeta, indice in indices.items():
         for f in con.execute("SELECT id, nombre, ruta, anio, isbn, codigo, ext_codigo FROM docs WHERE ruta LIKE ?",
                              (carpeta + "%",)):
-            cuenta["docs"] += 1
             res = emparejar(dict(f), indice)
-            if not res:
-                continue
-            r, conf, como = res
-            cuenta[como] += 1
-            datos = {"publicado": r["anio"], "mes": r["mes"], "editorial": r["editorial"], "titulo": r["titulo"],
-                     "codigo": r["codigo"], "url": r["url"], "por": como}
-            nuevos.append((f["id"], conf, r["pagina"], json.dumps(datos, ensure_ascii=False), ahora))
-            if ensayo and len(nuevos) <= 40:
-                print(f"  {f['ruta'][-70:]:70} -> {r['titulo'][:40]} ({r['anio']}, {como} {conf})")
+            if res and (f["id"] not in mejor or res[1] > mejor[f["id"]][1][1]):
+                mejor[f["id"]] = (dict(f), res)
+    cuenta["docs"] = con.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+    nuevos = []
+    por_fuente: dict[str, int] = {}
+    for doc_id, (f, (r, conf, como)) in mejor.items():
+        cuenta[como] += 1
+        por_fuente[r["fuente"]] = por_fuente.get(r["fuente"], 0) + 1
+        datos = {"publicado": r["anio"], "mes": r["mes"], "editorial": r["editorial"], "titulo": r["titulo"],
+                 "codigo": r["codigo"], "isbn": r["isbn"], "url": r["url"], "fuente": r["fuente"], "por": como}
+        nuevos.append((doc_id, conf, r["pagina"], json.dumps(datos, ensure_ascii=False), ahora))
+        if ensayo and (len(nuevos) <= 40 or (r["fuente"] == "wayne" and por_fuente["wayne"] <= 60)):
+            print(f"  {f['ruta'][-70:]:70} -> {r['titulo'][:40]} ({r['anio']}, {r['fuente']} {como} {conf})")
+    cuenta["por_fuente"] = por_fuente
     if not ensayo:
         from .enriquecer import aplicar
         with con:
@@ -469,15 +645,18 @@ def cruzar(con, ensayo: bool = False) -> dict:
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("orden", choices=["bajar", "cruzar"])
-    ap.add_argument("--solo", choices=["traveller", "wikipedia"])
+    ap.add_argument("--solo", choices=["traveller", "wikipedia", "wayne"])
     ap.add_argument("--ensayo", action="store_true")
     args = ap.parse_args(argv)
-    con = conectar(config_mod.cargar().db)
+    cfg = config_mod.cargar()
+    con = conectar(cfg.db)
     if args.orden == "bajar":
-        if args.solo != "wikipedia":
+        if args.solo in (None, "traveller"):
             print("Traveller Wiki:", bajar_traveller(con), "productos con año")
-        if args.solo != "traveller":
+        if args.solo in (None, "wikipedia"):
             print("Wikipedia:", bajar_wikipedia(con), "productos con año")
+        if args.solo in (None, "wayne"):
+            print("Wayne's Books:", bajar_wayne(con, cfg.raiz), "productos con año")
     else:
         print(cruzar(con, args.ensayo))
 
